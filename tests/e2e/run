@@ -335,6 +335,179 @@ def aws_sqs_request(action, payload):
         return json.loads(data) if data else {}
     finally:
         conn.close()
+
+
+SQS_WORK_QUEUE_COUNT_ATTRIBUTES = (
+    "ApproximateNumberOfMessages",
+    "ApproximateNumberOfMessagesNotVisible",
+    "ApproximateNumberOfMessagesDelayed",
+)
+# phishkit_analyzer schedules a 150s delayed SQS fallback (max(scanner_timeout, 60) * 2 + 30)
+# right before check_cache's second use_site; when the scan finishes early, that delayed message
+# stays in SQS until its timer expires and a worker acknowledges it against core.
+SQS_DRAIN_TIMEOUT = 240
+SQS_DRAIN_POLL_INTERVAL = 0.25
+SQS_DRAIN_QUIET_CHECKS = 3
+
+
+def sqs_queue_name(url):
+    return url.rstrip("/").rsplit("/", 1)[-1]
+
+
+def is_sqs_dlq(url):
+    return sqs_queue_name(url).endswith("-dlq")
+
+
+def sqs_work_queue_urls():
+    """Returns the sorted SQS work queue URLs in AWS Emulator, excluding dead-letter queues."""
+    urls = []
+    token = None
+    seen_tokens = set()
+    while True:
+        payload = {"NextToken": token} if token else {}
+        try:
+            response = aws_sqs_request("ListQueues", payload)
+        except (SystemExit, Exception) as err:
+            raise SystemExit(
+                f"e2e: failed to list SQS queues before restarting the core: {err}"
+            ) from None
+        if not isinstance(response, dict):
+            raise SystemExit(
+                f"e2e: AWS Emulator SQS ListQueues returned unexpected response: {response!r}"
+            )
+        page = response.get("QueueUrls", [])
+        if not isinstance(page, list):
+            raise SystemExit(
+                f"e2e: AWS Emulator SQS ListQueues returned invalid QueueUrls: {page!r}"
+            )
+        urls.extend(page)
+        next_token = response.get("NextToken")
+        if not next_token:
+            break
+        if next_token in seen_tokens:
+            raise SystemExit(f"e2e: AWS Emulator SQS ListQueues repeated NextToken {next_token!r}")
+        seen_tokens.add(next_token)
+        token = next_token
+    work_urls = sorted({url for url in urls if not is_sqs_dlq(url)})
+    if not work_urls:
+        raise SystemExit(
+            "e2e: AWS Emulator returned no SQS work queues to drain before restarting the core "
+            f"(listed {len(urls)} queue(s))"
+        )
+    return work_urls
+
+
+def sqs_queue_counts(queue_url):
+    """Returns visible, in-flight and delayed message counts for one SQS work queue."""
+    name = sqs_queue_name(queue_url)
+    try:
+        response = aws_sqs_request("GetQueueAttributes", {
+            "QueueUrl": queue_url,
+            "AttributeNames": list(SQS_WORK_QUEUE_COUNT_ATTRIBUTES),
+        })
+    except (SystemExit, Exception) as err:
+        raise SystemExit(
+            f"e2e: failed to read SQS attributes for queue {name} ({queue_url}): {err}"
+        ) from None
+    attrs = response.get("Attributes") if isinstance(response, dict) else None
+    if not isinstance(attrs, dict):
+        raise SystemExit(
+            f"e2e: AWS Emulator SQS GetQueueAttributes for queue {name} ({queue_url}) "
+            f"returned no Attributes map: {response!r}"
+        )
+    counts = {}
+    for attr, label in (
+        ("ApproximateNumberOfMessages", "visible"),
+        ("ApproximateNumberOfMessagesNotVisible", "in_flight"),
+        ("ApproximateNumberOfMessagesDelayed", "delayed"),
+    ):
+        raw = attrs.get(attr)
+        if raw is None:
+            raise SystemExit(
+                f"e2e: AWS Emulator SQS GetQueueAttributes for queue {name} ({queue_url}) "
+                f"omitted {attr}"
+            )
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            raise SystemExit(
+                f"e2e: AWS Emulator SQS GetQueueAttributes for queue {name} ({queue_url}) "
+                f"returned non-integer {attr}={raw!r}"
+            ) from None
+        if value < 0:
+            raise SystemExit(
+                f"e2e: AWS Emulator SQS GetQueueAttributes for queue {name} ({queue_url}) "
+                f"returned negative {attr}={value}"
+            )
+        counts[label] = value
+    return counts
+
+
+def format_busy_sqs_queues(busy):
+    return ", ".join(
+        f"{name} (visible={counts['visible']}, in_flight={counts['in_flight']}, delayed={counts['delayed']})"
+        for name, counts in sorted(busy.items())
+    )
+
+
+def wait_for_sqs_work_queues_drained(within=None, every=None, quiet_checks=None):
+    """Waits for every non-DLQ SQS queue in AWS Emulator to read zero visible, in-flight and
+    delayed messages for `quiet_checks` consecutive observations before restarting the core."""
+    if within is None:
+        within = SQS_DRAIN_TIMEOUT
+    if every is None:
+        every = SQS_DRAIN_POLL_INTERVAL
+    if quiet_checks is None:
+        quiet_checks = SQS_DRAIN_QUIET_CHECKS
+    if quiet_checks < 1:
+        raise ValueError(f"quiet_checks must be at least 1, got {quiet_checks}")
+    work_urls = sqs_work_queue_urls()
+    started = time.monotonic()
+    empty_streak = 0
+    last_busy = {}
+    logged_busy = None
+    while True:
+        busy = {}
+        for url in work_urls:
+            counts = sqs_queue_counts(url)
+            if counts["visible"] or counts["in_flight"] or counts["delayed"]:
+                busy[sqs_queue_name(url)] = counts
+        if not busy:
+            empty_streak += 1
+            if empty_streak >= quiet_checks:
+                log(
+                    f"SQS work queues drained across {len(work_urls)} queue(s) "
+                    f"({quiet_checks} consecutive empty observations)"
+                )
+                return
+        else:
+            empty_streak = 0
+            last_busy = busy
+            if busy != logged_busy:
+                log(
+                    "waiting for SQS work queues to drain before restarting the core: "
+                    + format_busy_sqs_queues(busy)
+                )
+                logged_busy = busy
+        if time.monotonic() - started >= within:
+            if busy:
+                detail = f"busy queues: {format_busy_sqs_queues(busy)}"
+            elif last_busy:
+                detail = (
+                    f"only {empty_streak} of {quiet_checks} consecutive empty observations completed "
+                    f"(last busy: {format_busy_sqs_queues(last_busy)})"
+                )
+            else:
+                detail = (
+                    f"only {empty_streak} of {quiet_checks} consecutive empty observations completed"
+                )
+            raise SystemExit(
+                f"e2e: timed out after {within}s waiting for SQS work queues to drain before "
+                f"restarting the core; {detail}"
+            )
+        time.sleep(every)
+
+
 # PLAN.md 7.7: the page the scanner checks render, and its inline script the deobfuscator runs
 SCANNER_PAGE = ROOT / "samples" / "ace-rs" / "web" / "phishkit_page.html"
 SCANNER_IMAGES = ["ace-rs-phishkit:latest"]
@@ -2494,6 +2667,11 @@ CACHED_MODULES = ["qrcode", "pdf_link_text", "rdap_analyzer", "nrd_analyzer", "s
 
 def use_site(site):
     """Starts the core (and web service when split) again on `site`, and waits for it."""
+    if is_aws_stack():
+        # Wait for in-flight, visible and delayed SQS work messages (such as resent duplicates of
+        # completed tasks) to be acknowledged while core is still reachable, so recreating core
+        # cannot make workers exhaust maxReceiveCount and push messages to dead-letter queues.
+        wait_for_sqs_work_queues_drained()
     ENV[PREFIX + "SITE"] = str(site)
     targets = ["core", "ace"] if core_service() == "core" else ["ace"]
     compose("up", "-d", "--wait", "--no-deps", "--force-recreate", *targets)
