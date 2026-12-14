@@ -1,11 +1,10 @@
 """Review synthetic recurring activity in the pinned Chromium browser."""
 import json
-import runpy
 import sys
-from pathlib import Path
 
-shots = runpy.run_path(str(Path(__file__).resolve().parents[3] / "tools/help-screenshots/run"))
-page = shots["open_browser"](gui=sys.argv[1], port=9419, password=sys.argv[2])
+from browser_fixture import open_fixture, shots
+
+page = open_fixture(9419)
 read, wait = page.evaluate, page.wait
 
 

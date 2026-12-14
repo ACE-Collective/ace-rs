@@ -155,7 +155,10 @@ pub(crate) async fn stack_of_db(
 }
 
 pub(crate) async fn serve_gui(gui: &Gui) -> (String, tokio::task::JoinHandle<()>) {
-    let router = gui.router();
+    let router = gui.router().route(
+        "/__workspace_fixture",
+        axum::routing::get(async || "ace-gui TestDb"),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("binds");
