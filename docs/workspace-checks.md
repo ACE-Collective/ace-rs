@@ -5,6 +5,8 @@ Run both checks on the build you plan to offer. Start in the repository root wit
 refuse to log in unless the server is on loopback and returns the GUI test router's
 `/__workspace_fixture` marker. Never point them at an analyst queue.
 
+Before retiring a trial, [replay matched reviews and record the decision](workspace-replay.md).
+
 ## Check the server
 
 ```sh

@@ -42,7 +42,11 @@ def reload_page():
 page.open("/?workspace=legacy")
 assert "Compact is being retired" in read('document.querySelector("#workspace-notice").textContent')
 assert not read('document.getElementById("workspace-default")')
-switch("classic")
+read('document.querySelector("#bulk-comment").value = "copy before retirement"')
+switch("classic", False)
+assert read('document.querySelector("#bulk-comment").value') == "copy before retirement"
+switch("classic", True)
+assert not read('document.querySelector("#bulk-comment").value')
 
 # A stale tab refreshes its list and preview with an ID the server no longer has.
 read('document.body.dataset.workspace = "gone"; document.querySelector("#alert-page").dataset.refresh = "/alerts/list?workspace=gone"')
