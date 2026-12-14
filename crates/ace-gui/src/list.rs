@@ -1219,6 +1219,7 @@ impl LeftAlone {
 #[derive(Debug, Template)]
 #[template(path = "bulk.html")]
 pub struct BulkPage {
+    pub pin_days: Option<String>,
     pub evidence: Option<String>,
     pub layout: Layout,
     pub disposition: String,
@@ -1632,6 +1633,7 @@ pub(crate) async fn bulk_disposition(
     let pin_route = parts.uri.path() == "/alerts/disposition/recognition/pin";
     let pin = match all(&form, "pin").as_slice() {
         [] if !pin_route => None,
+        [choice] if pin_route && choice == "none" && !confirm.is_empty() => None,
         [days] if pin_route && days == "7" => Some(PinDuration::SevenDays),
         [days] if pin_route && days == "30" => Some(PinDuration::ThirtyDays),
         _ => {
@@ -1811,6 +1813,7 @@ pub(crate) async fn bulk_disposition(
         StatusCode::OK
     };
     let mut response = render(&BulkPage {
+        pin_days: pin.and_then(|_| one(&form, "pin")).map(str::to_owned),
         evidence: evidence.map(str::to_owned),
         layout: viewer.layout,
         disposition,

@@ -85,6 +85,8 @@
     current?.abort();
     current = null;
     report("close");
+    delete dialog.dataset.alert;
+    retry.hidden = true;
     content.replaceChildren();
   });
 })();

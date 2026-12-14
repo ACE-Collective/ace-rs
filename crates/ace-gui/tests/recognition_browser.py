@@ -34,6 +34,28 @@ def ready(i):
 page.open("/?workspace=recognition&sort=alert_date&dir=desc")
 assert not read('Object.keys(sessionStorage).some(key => key.startsWith("ace-workbench:"))')
 ids = view("")
+if sys.argv[3] in {"changed", "access"}:
+    key("j")
+    assert "Pinned explanation" in ready(0)
+    read("""document.addEventListener("datastar-fetch", ({detail}) => {
+        if (detail.el.id === "alert-page" && detail.type === "error") window.queueError = detail.argsRaw.status;
+    })""")
+    key("f")
+    read('document.querySelector("#review-comment").value = "Keep this draft"')
+    wait("queue warning", '''(() => {
+        if (window.queueError || document.querySelector("#bench-warning").textContent) return true;
+        document.querySelector("#alert-page").dispatchEvent(new Event("ace-refresh"));
+    })()''')
+    if sys.argv[3] == "access":
+        assert read("window.queueError") == "403"
+    assert read('document.querySelector(".explanation") === null')
+    assert read('document.querySelector("#bench-warning").textContent')
+    assert read('document.querySelector("#disposition-review .pin-options") === null')
+    assert read('document.querySelector("#disposition-review [name=confirm]").disabled')
+    click("#disposition-review a")
+    wait("retained draft", 'document.querySelector("#cursor textarea").value === "Keep this draft"')
+    sys.exit()
+
 assert len(ids) == 4
 if sys.argv[3] == "visibility":
     page.call("Network.enable")

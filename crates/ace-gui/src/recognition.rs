@@ -163,7 +163,6 @@ pub(crate) struct Comparison {
     pub history: Option<History>,
     pub summary: Summary,
     pub pin_choices: String,
-    pub can_revoke: bool,
 }
 
 impl Comparison {
@@ -173,12 +172,11 @@ impl Comparison {
         alert: &ace_service::alert_preview::AlertPreview,
     ) -> Self {
         let history = service.activity_comparison(actor, alert.id).await.ok();
-        Self::new(service, actor, history, alert)
+        Self::new(service, history, alert)
     }
 
     fn new(
         service: &Service,
-        actor: &Actor,
         history: Option<History>,
         alert: &ace_service::alert_preview::AlertPreview,
     ) -> Self {
@@ -188,15 +186,10 @@ impl Comparison {
         } else {
             String::new()
         };
-        let can_revoke = history
-            .as_ref()
-            .and_then(|h| h.pin.as_ref())
-            .is_some_and(|pin| matches!(actor, Actor::User {id, ..} if id.0 == pin.author_id));
         Self {
             history,
             summary,
             pin_choices,
-            can_revoke,
         }
     }
 
@@ -252,7 +245,7 @@ pub(crate) fn recheck(
     let id = alert.id;
     let preview = crate::workspace::Preview {
         alert,
-        comparison: Some(Comparison::new(service, actor, history, alert)),
+        comparison: Some(Comparison::new(service, history, alert)),
     };
     let html = preview.render().map_err(|error| {
         tracing::error!(%actor, alert = %id, error = &error as &dyn std::error::Error, "could not recheck the alert preview");

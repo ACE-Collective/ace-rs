@@ -347,7 +347,7 @@ impl Service {
                 actor,
                 "activity_history",
                 &crate::permission::ALERT_READ,
-                &|tx| Box::pin(self.history_in(tx.conn(), ids, detail, max_events)),
+                &|tx| Box::pin(self.history_in(tx.conn(), actor, ids, detail, max_events)),
             ),
         )
         .await;
@@ -364,7 +364,7 @@ impl Service {
     ) -> Option<History> {
         let result = tokio::time::timeout(
             Duration::from_secs(1),
-            self.history_in(tx.conn(), &[id], true, MAX_EVENTS),
+            self.history_in(tx.conn(), actor, &[id], true, MAX_EVENTS),
         )
         .await;
         Self::history_result(actor, &[id], result).ok()?.rows.pop()
@@ -393,6 +393,7 @@ impl Service {
     async fn history_in(
         &self,
         conn: &mut sqlx::PgConnection,
+        actor: &Actor,
         ids: &[Uuid],
         detail: bool,
         max_events: u32,
@@ -508,7 +509,7 @@ impl Service {
             && let Some(history) = histories.first_mut()
         {
             if history.clear_evidence() {
-                history.pin = self.active_pin(conn, history.id).await?;
+                history.pin = self.active_pin(conn, actor, history.id).await?;
             }
             let priors = history
                 .exact

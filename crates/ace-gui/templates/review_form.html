@@ -18,7 +18,17 @@
   <input type="hidden" name="{{ field.0 }}" value="{{ field.1 }}">
   {%- endfor %}
   <p class="warning" role="alert" hidden>The selection changed. Copy your draft, cancel and review the alerts again.</p>
+  {% if let Some(days) = review.pin_days %}
+  <label>Explanation for exact matches
+    <select name="pin">
+      <option value="{{ days }}" selected>Pin for {{ days }} days</option>
+      <option value="none">Do not pin</option>
+    </select>
+  </label>
+  <label for="review-comment">Comment (required to pin)</label>
+  {% else %}
   <label for="review-comment">Comment (optional)</label>
+  {% endif %}
   <textarea id="review-comment" name="comment" rows="3" maxlength="16384">{{ review.comment }}</textarea>
   <div>
     <button type="submit" disabled hidden aria-hidden="true"></button>

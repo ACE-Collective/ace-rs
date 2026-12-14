@@ -22,7 +22,7 @@ JOIN analysis.activity s ON s.root_id = r.id AND s.alerted_at = r.alerted_at
     AND s.rule = p.rule AND s.version = p.version
     AND s.anchors = p.anchors AND s.attributes = p.attributes
 WHERE t.root_id = $1 AND NOT t.pending AND t.reason IS NULL
-    AND NOT s.pending AND s.reason IS NULL AND p.expires_at > now()
+    AND NOT s.pending AND s.reason IS NULL AND p.expires_at > statement_timestamp()
     AND p.disposition = ANY($2)
     AND (s.root_id = t.root_id OR
          (s.alerted_at >= t.alerted_at - interval '720 hours' AND s.alerted_at < t.alerted_at))

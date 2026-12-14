@@ -1399,6 +1399,7 @@ fn the_ownership_views_draw_owners_as_text() {
     assert_eq!(LeftAlone::of(&[]), None);
     let layout = || Layout::new("n0nce", Theme::Light, Some("alice".to_owned()), "/");
     let bulk = drawn_safely(&BulkPage {
+        pin_days: None,
         evidence: None,
         layout: layout(),
         disposition: "FALSE_POSITIVE".to_owned(),
@@ -1427,6 +1428,7 @@ fn the_ownership_views_draw_owners_as_text() {
     );
     // nothing left alone: no such form
     let plain = drawn_safely(&BulkPage {
+        pin_days: None,
         evidence: None,
         layout: layout(),
         disposition: "FALSE_POSITIVE".to_owned(),

@@ -28,7 +28,7 @@
   <blockquote>{{ pin.comment }}</blockquote>
   {% include "pin_fields.html" %}
   <p>Expires {{ pin.expires_at.format("%Y-%m-%d %H:%M:%S UTC") }}. Review this alert independently.</p>
-  {% if comparison.can_revoke %}
+  {% if pin.can_revoke %}
   <form method="post" action="/alerts/pins/{{ pin.comment_id }}/revoke">
     <button type="submit">Revoke pin</button>
     <span role="status"></span>

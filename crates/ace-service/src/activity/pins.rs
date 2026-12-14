@@ -18,7 +18,7 @@ pub enum PinDuration {
 pub struct Pin {
     pub comment_id: i64,
     pub source: Uuid,
-    pub author_id: Uuid,
+    pub can_revoke: bool,
     pub author: String,
     pub comment: String,
     pub expires_at: DateTime<Utc>,
@@ -59,6 +59,7 @@ impl Service {
                     .fetch_optional(tx.conn())
                     .await?
                     .ok_or_else(|| {
+                        tracing::warn!(%actor, action = "revoke_activity_pin", comment_id, "pin revocation refused");
                         ServiceError::Forbidden("You can revoke only your own pins.".into())
                     })?;
                     let change =
@@ -80,14 +81,27 @@ impl Service {
     pub(super) async fn active_pin(
         &self,
         conn: &mut PgConnection,
+        actor: &crate::Actor,
         id: Uuid,
     ) -> Result<Option<Pin>, ServiceError> {
         let choices = self.pin_dispositions();
-        Ok(
-            sqlx::query_file_as!(Pin, "src/activity/pin.sql", id, &choices)
-                .fetch_optional(conn)
-                .await?,
-        )
+        let Some(pin) = sqlx::query_file!("src/activity/pin.sql", id, &choices)
+            .fetch_optional(&mut *conn)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let can_revoke = crate::observable_comments::author_of(actor)
+            .is_ok_and(|id| id.0 == pin.author_id)
+            && crate::gate::holds(conn, actor, &crate::ALERT_WRITE).await?;
+        Ok(Some(Pin {
+            comment_id: pin.comment_id,
+            source: pin.source,
+            can_revoke,
+            author: pin.author,
+            comment: pin.comment,
+            expires_at: pin.expires_at,
+        }))
     }
 }
 

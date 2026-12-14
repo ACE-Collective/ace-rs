@@ -108,6 +108,7 @@
 
     function changed() {
         if (!dialog?.open || submitting || current()) return false;
+        pinOptions(false);
         warning.hidden = false;
         confirm.disabled = true;
         return true;
