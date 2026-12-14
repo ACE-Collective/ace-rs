@@ -45,17 +45,24 @@ if metrics == "true":
         assert batch.get("workspace_version") == 2, batch
     assert set(batch) == fields, batch
 
+read('document.querySelector("#new-comment").value = "Check the destination"')
 read('document.querySelector("#new-comment").focus()')
 key("f")
 assert not read('document.querySelector("#disposition-dialog").open')
-read("document.activeElement.blur()")
-key("f")
-assert read('document.querySelector("#disposition-review [name=alert]").value') == alert
-click("#disposition-review a")
-assert not read('document.querySelector("#disposition-dialog").open')
-read('document.querySelector("form.disposition select").value = "FALSE_POSITIVE"')
+assert read("document.activeElement.id") == "new-comment"
+assert read('document.querySelector("#new-comment").value') == "Check the destination"
+
+read('document.querySelector("form.disposition select").value = "REVIEWED"')
 click("form.disposition button.primary")
 assert read('document.querySelector("#disposition-dialog").open')
+assert read('document.querySelector("#disposition-review [name=confirm]").value') == "REVIEWED"
+click("#disposition-review a")
+assert not read('document.querySelector("#disposition-dialog").open')
+
+read("document.activeElement.blur()")
+key("f")
+assert read('document.querySelector("#disposition-dialog").open')
+assert read('document.querySelector("#disposition-review [name=alert]").value') == alert
 read('document.querySelector("#review-comment").value = "Matched"')
 click('#disposition-review button[name=confirm]')
 wait("saved decision", f'document.querySelector(".bulk-result .done a")?.textContent === "{alert}"')
