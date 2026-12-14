@@ -2,6 +2,7 @@ mod casefile;
 mod console;
 mod contract;
 mod pulse;
+mod replay;
 
 use ace_gui::list::AlertList;
 use ace_gui::workspace::{Investigation, Queue, Workspace, Workspaces};
@@ -1559,37 +1560,52 @@ async fn losing_membership_while_an_alert_is_open_rechecks_the_stream_and_fragme
 
 #[tokio::test]
 async fn retiring_and_removing_a_renderer_keeps_the_alert_and_saved_choice_for_rollback() {
+    const OTHER: Workspace = Workspace {
+        id: "other",
+        ..TRIAL
+    };
     let (mut stack, _, session) = signed_in(configured("preview", &[CUSTOM])).await;
     assert_eq!(
         save(&stack, &session, "trial").await,
         StatusCode::NO_CONTENT
     );
     let id = list_alert(&stack, "Report", "2026-12-01T10:00:00Z", None).await;
-    for (workspaces, expected, notice) in [
+    for (workspaces, expected, notice, check_other) in [
         (
             configured("deprecated", &[CUSTOM]),
             "trial",
             "Trial is being retired",
+            false,
         ),
         (
             configured("retired", &[CUSTOM]),
             "classic",
             "workspace is unavailable",
+            false,
         ),
         (
             Workspace::select("classic", &[], &[CUSTOM]),
             "classic",
             "workspace is unavailable",
+            false,
         ),
         (
             configured("stable", &[]),
             "classic",
             "workspace is unavailable",
+            false,
+        ),
+        (
+            stable("classic", &[OTHER]),
+            "classic",
+            "workspace is unavailable",
+            true,
         ),
         (
             configured("preview", &[CUSTOM]),
             "trial",
             r#"class="custom""#,
+            false,
         ),
     ] {
         stack.task.abort();
@@ -1603,6 +1619,15 @@ async fn retiring_and_removing_a_renderer_keeps_the_alert_and_saved_choice_for_r
                 Some(expected)
             );
             contains_all(&page, &["Report", notice, &format!("/alerts/{id}/live")]);
+        }
+        if check_other {
+            let page = get(&stack, &fresh, &format!("/alerts/{id}?workspace=other")).await;
+            assert_eq!(attribute(&page, "data-workspace").as_deref(), Some("other"));
+            assert_eq!(
+                attribute(&page, "data-renderer").as_deref(),
+                Some("classic")
+            );
+            assert!(page.contains("Report"));
         }
         assert_eq!(workspace_writes(&stack).await, 1);
     }
@@ -3329,6 +3354,16 @@ async fn recognition_preserves_the_original_evidence_on_takeover_and_retry() {
     }
 }
 
+async fn upload_lookup(stack: &Stack, id: uuid::Uuid, dst: &str, incomplete: bool) -> i64 {
+    sqlx::query_scalar("WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
+            VALUES ($1,'fqdn',$2) RETURNING id),
+        task AS (INSERT INTO queue.tasks(root_id,observable_id,module,state,incomplete)
+            SELECT $1,id,'lookup','done',$3 FROM o)
+        INSERT INTO analysis.results(root_id,observable_id,module,analysis_type,schema_version,details)
+        SELECT $1,id,'lookup','lookup_analysis',1,'{}' FROM o RETURNING observable_id")
+        .bind(id).bind(dst).bind(incomplete).fetch_one(stack.test_db.db().pool()).await.unwrap()
+}
+
 #[tokio::test]
 async fn recognition_warns_about_partial_checks_on_completed_passes() {
     let (stack, alice, session) = signed_in(recognition()).await;
@@ -3347,13 +3382,8 @@ async fn recognition_warns_about_partial_checks_on_completed_passes() {
         .await
         .unwrap();
     let current = upload(&stack, 2, "store.example.org", 13).await;
-    let db = stack.test_db.db();
     for id in [prior, current] {
-        sqlx::query("WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
-            VALUES ($1,'fqdn','store.example.org') RETURNING id),
-        task AS (INSERT INTO queue.tasks(root_id,observable_id,module,state,incomplete) SELECT $1,id,'lookup','done',true FROM o)
-        INSERT INTO analysis.results(root_id,observable_id,module,analysis_type,schema_version,details)
-        SELECT $1,id,'lookup','lookup_analysis',1,'{}' FROM o").bind(id).execute(db.pool()).await.unwrap();
+        upload_lookup(&stack, id, "store.example.org", true).await;
     }
     index_uploads(&stack).await;
     let html = get(
