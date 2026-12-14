@@ -94,6 +94,15 @@ pub(crate) static WORKSPACE_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     )
 });
 
+pub(crate) static PULSE_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
+    Asset::new(
+        "pulse",
+        "js",
+        include_bytes!("../static/pulse.js"),
+        "text/javascript; charset=utf-8",
+    )
+});
+
 pub(crate) static WORKBENCH_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
     Asset::new(
         "workbench",
@@ -150,6 +159,7 @@ pub fn asset_named(name: &str) -> Option<&'static Asset> {
         &*REVIEW_SCRIPT,
         &*DISPOSITION_SCRIPT,
         &*WORKSPACE_SCRIPT,
+        &*PULSE_SCRIPT,
         &*WORKBENCH_SCRIPT,
     ]
     .into_iter()

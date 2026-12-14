@@ -40,7 +40,7 @@ if metrics == "true":
     assert batch["alert"] == alert and batch["version"] == 1 and batch["events"], batch
     # Older servers reject any unknown field, even on a Classic-only deployment.
     fields = {"version", "screen", "alert", "review_id", "events"}
-    versions = {"workbench": 3, "recognition": 2, "triage": 1}
+    versions = {"workbench": 3, "recognition": 2, "triage": 1, "pulse": 1}
     if workspace in versions:
         fields.add("workspace_version")
         assert batch.get("workspace_version") == versions[workspace], batch

@@ -522,6 +522,7 @@ pub struct Row {
     pub id: Uuid,
     pub title: String,
     pub decision_version: String,
+    pub(crate) pulse: Option<crate::pulse::Event>,
     pub(crate) recognition: Option<crate::recognition::Summary>,
     pub cells: Vec<Cell>,
 }
@@ -846,6 +847,7 @@ fn row(
     Row {
         id: alert.id,
         title: alert.title.clone(),
+        pulse: None,
         recognition: None,
         decision_version: ace_service::disposition_version(
             alert.id,
@@ -1153,6 +1155,7 @@ pub fn list_view(
 #[derive(Debug, Template)]
 #[template(path = "alerts.html")]
 pub struct ListPage {
+    pub(crate) pulse_session: String,
     pub layout: Layout,
     pub view: ListView,
     pub list: AlertList,
@@ -1167,6 +1170,7 @@ impl ListPage {
             crate::assets::PREVIEW_SCRIPT.url(),
         ];
         ListPage {
+            pulse_session: String::new(),
             layout,
             list: view.list.clone(),
             view,
@@ -1502,12 +1506,19 @@ pub(crate) async fn page(
     if renderer.id == crate::workspace::RECOGNITION {
         crate::recognition::populate(&gui.service, actor, &page, &mut view.list).await;
     }
+    if renderer.id == crate::pulse::WORKSPACE.id {
+        crate::pulse::populate(&page, &mut view.list);
+    }
     view.refresh
         .push(if view.refresh.contains('?') { '&' } else { '?' });
     view.refresh.push_str("workspace=");
     view.refresh.push_str(workspace.id);
     let mut page = ListPage::new(viewer.layout, view);
     page.layout.renderer = Some(renderer);
+    if renderer.id == crate::pulse::WORKSPACE.id {
+        page.pulse_session = crate::pulse::session_key(&gui, &parts);
+        page.layout.scripts.push(crate::assets::PULSE_SCRIPT.url());
+    }
     gui.measure_reviews(&mut page.layout);
     crate::session::rendered((queue.page)(&page))
 }
@@ -1567,6 +1578,9 @@ pub(crate) async fn refresh(
     let (renderer, queue) = choice.workspace.queue();
     if renderer.id == crate::workspace::RECOGNITION {
         crate::recognition::populate(&gui.service, actor, &page, &mut list).await;
+    }
+    if renderer.id == crate::pulse::WORKSPACE.id {
+        crate::pulse::populate(&page, &mut list);
     }
     crate::session::rendered((queue.refresh)(&AlertListFragment { list }))
 }

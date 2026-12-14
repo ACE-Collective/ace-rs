@@ -81,7 +81,7 @@ already open alert counts as `other_decision`. False positives follow the site's
 If access ends between review and confirmation, the GUI still submits the disposition
 and keeps its audit record. It logs the number of dropped measurements and leaves the
 decision out of the fallback workspace's counts. The same applies to confirmations from
-an older Workbench, Triage or Recognition page after a version change.
+an older Workbench, Triage, Recognition or Pulse page after a version change.
 
 A disposition records the number selected and whether the request included a nonblank comment.
 All targets of a bulk submission share a review ID. The server accepts an optional random
@@ -96,7 +96,8 @@ the GUI's forms. Collection requires `alert:read`. When several workspaces are e
 `?workspace=` ID. Classic omits `workspace_version` so older servers can still read its batches.
 Workbench adds `"workspace_version": 3` to the Classic example below. Triage adds
 `"workspace_version": 1`. Recognition adds
-`"workspace_version": 2`, including on its Classic investigation. The protocol `version`
+`"workspace_version": 2`, including on its Classic investigation. Pulse adds
+`"workspace_version": 1`, including on its Classic preview and investigation. The protocol `version`
 stays at 1. The server returns 400 for a trial if the page omits its version or
 sends a version that differs from the registry.
 
@@ -292,6 +293,32 @@ Blocking storage can split one review across pages. No handoff adds anything to 
    This records what the browser displayed, without any comparison values or comments.
 6. To end the trial, remove `recognition` from `enabled` and `trials`, restart
    the web processes and check that saved links open in the stable workspace.
+
+## Try Pulse
+
+1. Enable Pulse for a test group in the site overlay and restart the web servers.
+   If you already run other trials, keep their entries and add Pulse to the list.
+
+   ```yaml
+   gui:
+     workspaces:
+       enabled: [pulse]
+       trials:
+         pulse: {stage: experimental, groups: [Testers]}
+   ```
+
+2. Choose Workspace > Pulse on a filtered queue. The chart covers this page
+   only. It orders events in UTC and labels fallback times. Each preset ends
+   at the latest event on this page. Drag across the plot or use Dates to
+   narrow the list. Clear the interval to restore the page.
+3. Check up to 32 alerts and choose Combine. The sequence includes arrivals
+   and up to eight visible detections per alert. Follow a source link to
+   investigate. Review one alert at a time and confirm any disposition.
+4. Pin findings and open Handoff. The tab keeps only pin references for this
+   login. Leaving the page discards handoff notes. Copy handoff checks read
+   access again and writes plain text with source links to the clipboard.
+   Share it only with authorized recipients. The review metrics exclude
+   handoff notes and findings.
 
 ## Workspace Analytics
 

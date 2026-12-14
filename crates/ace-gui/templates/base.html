@@ -27,11 +27,18 @@
     {%- if layout.queue_navigation() || layout.recognition() %}
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 1 18 4V10Q18 16 10 19Q2 16 2 10V4Z"/></svg>
     {%- endif -%}
-    ACE</a>
+    {% if layout.pulse() %}
+    <svg width="32" height="26" viewBox="0 0 32 26" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" aria-hidden="true"><path d="M0 15h6L11 2l6 22 5-15 3 6h7"/></svg>ACE <span>Pulse</span>
+    {% else %}ACE{% endif %}</a>
   {%- if let Some(username) = layout.username %}
   {% block sidebar %}{% endblock %}
   <nav class="menu sections" aria-label="Sections">
+    {% if layout.pulse() %}
+    <button id="show-activity" aria-current="page">Activity</button>
+    <button id="show-handoff">Handoff <b>0</b></button>
+    {% else %}
     <a href="/"{% if layout.section() == "alerts" %} aria-current="page"{% endif %}>Alerts</a>
+    {% endif %}
     {%- if layout.analyze %}
     <a href="/analyze"{% if layout.section() == "analyze" %} aria-current="page"{% endif %}>Analyze</a>
     {%- endif %}
