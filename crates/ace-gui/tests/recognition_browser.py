@@ -34,7 +34,7 @@ def ready(i):
 page.open("/?workspace=recognition&sort=alert_date&dir=desc")
 assert not read('Object.keys(sessionStorage).some(key => key.startsWith("ace-workbench:"))')
 ids = view("")
-if sys.argv[3] in {"changed", "access"}:
+if sys.argv[3] in {"changed", "access", "expired"}:
     key("j")
     assert "Pinned explanation" in ready(0)
     read("""document.addEventListener("datastar-fetch", ({detail}) => {
@@ -42,12 +42,18 @@ if sys.argv[3] in {"changed", "access"}:
     })""")
     key("f")
     read('document.querySelector("#review-comment").value = "Keep this draft"')
+    if sys.argv[3] == "expired":
+        logout = page.call("Runtime.evaluate", awaitPromise=True,
+                           expression='fetch("/logout", {method:"POST"}).then(response => response.ok)')
+        assert logout["result"].get("value") is True, logout
     wait("queue warning", '''(() => {
         if (window.queueError || document.querySelector("#bench-warning").textContent) return true;
         document.querySelector("#alert-page").dispatchEvent(new Event("ace-refresh"));
     })()''')
     if sys.argv[3] == "access":
         assert read("window.queueError") == "403"
+    elif sys.argv[3] == "expired":
+        assert read("window.queueError") == "401"
     assert read('document.querySelector(".explanation") === null')
     assert read('document.querySelector("#bench-warning").textContent')
     assert read('document.querySelector("#disposition-review .pin-options") === null')

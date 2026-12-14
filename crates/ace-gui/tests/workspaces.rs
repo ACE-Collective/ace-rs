@@ -2627,14 +2627,15 @@ async fn stale_recognition_review(phase: &str) {
         StatusCode::OK
     );
     let mut browser = recognition_tab(&stack, phase);
-    wait_for_review(&stack, &mut browser, 1).await;
     if phase == "changed" {
+        wait_for_review(&stack, &mut browser, 1).await;
         stack
             .service
             .disposition(&alice, repeat, "DELIVERY", None, None)
             .await
             .unwrap();
-    } else {
+    } else if phase == "access" {
+        wait_for_review(&stack, &mut browser, 1).await;
         revoke_alert_grant(&stack, &alice, "read").await;
     }
     assert!(browser.await.unwrap().unwrap().success(), "{phase}");
@@ -2643,6 +2644,7 @@ async fn stale_recognition_review(phase: &str) {
 #[tokio::test]
 #[ignore = "requires pinned Chromium on the dev container's loopback"]
 async fn recognition_browser() {
+    stale_recognition_review("expired").await;
     stale_recognition_review("access").await;
     stale_recognition_review("changed").await;
     let stack = measured_recognition().await;
