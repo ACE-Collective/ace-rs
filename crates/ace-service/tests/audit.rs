@@ -303,6 +303,7 @@ async fn every_write_function_has_an_audit_test_in_turn() {
         alert_comment_tests::add_alert_comment_records_its_row(db).await,
         alert_comment_tests::edit_alert_comment_records_its_row(db).await,
         alert_comment_tests::delete_alert_comment_records_its_row(db).await,
+        alert_comment_tests::revoke_activity_pin_records_its_row(db).await,
         signature_tuning_tests::request_signature_tuning_records_its_row(db).await,
         signature_tuning_tests::set_signature_tuning_state_records_its_row(db).await,
         signature_tuning_tests::withdraw_signature_tuning_request_records_its_row(db).await,
@@ -1757,6 +1758,7 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
     let commands_before = command_rows(db).await;
     let ai = ai_tests::before_the_audit_breaks(db).await;
     let alert_comment = alert_comment_tests::before_the_audit_breaks(&service, &actor, root).await;
+    alert_comment_tests::seed_pin(db, alert_comment).await;
     let tuning = signature_tuning_tests::before_the_audit_breaks(&service, &actor, db).await;
     let tuning_before = signature_tuning_tests::queue_rows(db).await;
     let before = (
@@ -2821,6 +2823,15 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
         covered.insert((*function).to_owned());
     }
     assert_eq!(covered, write_functions(), "{WRITES_NEED_A_TEST}");
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM analysis.activity_pins WHERE comment_id=$1)"
+        )
+        .bind(alert_comment)
+        .fetch_one(db.pool())
+        .await
+        .unwrap()
+    );
 
     let after = (
         row(db, root).await,

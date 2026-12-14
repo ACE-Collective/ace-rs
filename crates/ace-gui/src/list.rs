@@ -1219,6 +1219,7 @@ impl LeftAlone {
 #[derive(Debug, Template)]
 #[template(path = "bulk.html")]
 pub struct BulkPage {
+    pub pin_days: Option<String>,
     pub evidence: Option<String>,
     pub layout: Layout,
     pub disposition: String,
@@ -1628,7 +1629,23 @@ pub(crate) async fn bulk_disposition(
         .collect();
     let versions = all(&form, "review");
     let confirm = all(&form, "confirm");
-    let recognition_route = parts.uri.path() == "/alerts/disposition/recognition";
+    use ace_service::activity::pins::PinDuration;
+    let pin_route = parts.uri.path() == "/alerts/disposition/recognition/pin";
+    let pin = match all(&form, "pin").as_slice() {
+        [] if !pin_route => None,
+        [choice] if pin_route && choice == "none" && !confirm.is_empty() => None,
+        [days] if pin_route && days == "7" => Some(PinDuration::SevenDays),
+        [days] if pin_route && days == "30" => Some(PinDuration::ThirtyDays),
+        _ => {
+            return Failure::new(
+                StatusCode::BAD_REQUEST,
+                "Choose a pin duration of 7 or 30 days.",
+                &parts,
+            )
+            .into_response();
+        }
+    };
+    let recognition_route = pin_route || parts.uri.path() == "/alerts/disposition/recognition";
     if (!recognition_route && parts.uri.path() != "/alerts/disposition/review")
         || confirm.is_empty()
     {
@@ -1688,10 +1705,15 @@ pub(crate) async fn bulk_disposition(
                     tracing::warn!(%actor, alert = %id, "too many concurrent alert previews to confirm disposition");
                     ServiceError::Unavailable("Too many alert previews. Try again.".into())
                 })?;
+                let service = &gui.service;
                 check = move |alert: &ace_service::alert_preview::AlertPreview, history| {
-                    crate::recognition::recheck(actor, alert, history, expected)
+                    crate::recognition::recheck(service, actor, alert, history, expected)
                 };
-                target.with_preview_check(&check)
+                let target = target.with_preview_check(&check);
+                match pin {
+                    Some(duration) => target.with_pin(duration),
+                    None => target,
+                }
             } else {
                 target
             };
@@ -1791,6 +1813,7 @@ pub(crate) async fn bulk_disposition(
         StatusCode::OK
     };
     let mut response = render(&BulkPage {
+        pin_days: pin.and_then(|_| one(&form, "pin")).map(str::to_owned),
         evidence: evidence.map(str::to_owned),
         layout: viewer.layout,
         disposition,

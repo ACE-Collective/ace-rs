@@ -115,15 +115,13 @@
         if (draft.value && !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
         category = button.value;
         link(alert.value)?.removeAttribute("aria-current");
-        if (alert.value) preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "close"}));
-        delete preview.dataset.alert;
+        if (alert.value) preview.dispatchEvent(new Event("close"));
         alert.value = "";
         draft.value = "";
         cursor.hidden = true;
         warning.textContent = "";
         status.replaceChildren();
         document.getElementById("preview-content").textContent = "Select an alert to preview it.";
-        document.getElementById("preview-retry").hidden = true;
         filterRows();
     });
     filterRows();
@@ -196,7 +194,13 @@
 
     // Capture the row's position immediately before Datastar morphs the list.
     document.addEventListener("datastar-fetch", event => {
-        if (event.detail.el !== queue || event.detail.type !== "datastar-patch-elements") return;
+        const {el, type, argsRaw} = event.detail;
+        if (el !== queue) return;
+        if (view && alert.value && type === "error" && ["401", "403"].includes(argsRaw.status)) {
+            invalidateSelection();
+            warning.textContent = "Queue access lost. Your draft is still here. Reload to check access.";
+        }
+        if (type !== "datastar-patch-elements") return;
         const selected = link(alert.value);
         const top = selected?.getBoundingClientRect().top;
         const focused = document.activeElement;
@@ -219,12 +223,20 @@
         });
     }, true);
 
-    function checkCursor(completed = []) {
-        const box = row(alert.value)?.querySelector("input[name=alert]");
-        if (box?.dataset.version === alert.dataset.version && !completed.includes(alert.value)) return;
+    function invalidateSelection() {
         stale = true;
         alert.disabled = true;
         updateActions();
+        if (view) {
+            preview.dispatchEvent(new Event("close"));
+            review?.dispatchEvent(new Event("ace-refresh"));
+        }
+    }
+
+    function checkCursor(completed = []) {
+        const box = row(alert.value)?.querySelector("input[name=alert]");
+        if (box?.dataset.version === alert.dataset.version && !completed.includes(alert.value)) return;
+        invalidateSelection();
         warning.textContent = (box ? "This alert changed." : "This alert left the queue.") +
             " Your draft is still here. Select a row to review it before deciding.";
     }
@@ -299,9 +311,7 @@
                 select(box);
                 if (save) status.append("Previous alert ", completed, save);
             } else {
-                stale = true;
-                alert.disabled = true;
-                updateActions();
+                invalidateSelection();
                 status.prepend("Saved. No next alert on this page.");
             }
         }

@@ -642,6 +642,7 @@ pub struct DispositionTarget<'a> {
     id: Uuid,
     version: Option<&'a str>,
     check: Option<&'a PreviewCheck<'a>>,
+    pin: Option<activity::pins::PinDuration>,
 }
 
 impl<'a> DispositionTarget<'a> {
@@ -650,7 +651,14 @@ impl<'a> DispositionTarget<'a> {
             id,
             version: Some(version),
             check: None,
+            pin: None,
         }
+    }
+
+    /// Attach a pin only to an individual confirmation with a preview check.
+    pub fn with_pin(mut self, duration: activity::pins::PinDuration) -> Self {
+        self.pin = Some(duration);
+        self
     }
 
     /// Compare the displayed evidence after locking the alert. The renderer
@@ -667,6 +675,7 @@ impl From<Uuid> for DispositionTarget<'_> {
             id,
             version: None,
             check: None,
+            pin: None,
         }
     }
 }
@@ -684,6 +693,8 @@ struct RootSnapshot {
     /// The analyst the alert was taken from, when the disposition took it (PLAN.md 7.17).
     #[serde(skip_serializing_if = "Option::is_none")]
     taken_from: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin: Option<activity::pins::PinRecord>,
 }
 
 impl Recorded for RootSnapshot {}
@@ -985,7 +996,19 @@ impl Service {
             id: root,
             version,
             check,
+            pin,
         } = target.into();
+        if pin.is_some()
+            && (check.is_none()
+                || author.is_none()
+                || !self.reads_comments()
+                || self.dispositions.class(disposition) != Some(DispositionClass::Fp))
+        {
+            return Err(ServiceError::InvalidRequest(
+                "Pinning requires a reviewed false positive and a nonblank comment.".into(),
+            ));
+        }
+        let mut requested_pin = None;
         // Locks first, so `before` is what this write replaces. The title is capped here,
         // not by the column: it's whatever the alert's sender wrote.
         let found = sqlx::query!(
@@ -1025,6 +1048,10 @@ impl Service {
             let preview = self.preview_in(&mut read, by, root).await?;
             let history = self.locked_comparison(&mut read, by, root).await;
             read.rollback().await?;
+            if let Some(duration) = pin {
+                let key = activity::pins::Match::reviewed(history.as_ref(), &preview)?;
+                requested_pin = Some((duration, key));
+            }
             if !check(&preview, history)? {
                 return Err(ServiceError::Conflict(
                     "Evidence changed. Review the alert again before deciding.".into(),
@@ -1101,8 +1128,16 @@ impl Service {
             .filter(|comment| !comment.is_empty())
             .map(|comment| observable_comments::checked(&comment))
             .transpose()?;
+        let mut saved_pin = None;
         if let Some(comment) = &comment {
-            alert_comments::insert_comments(tx.conn(), author, by, &[root], comment).await?;
+            let added =
+                alert_comments::insert_comments(tx.conn(), author, by, &[root], comment).await?;
+            if let Some((duration, key)) = requested_pin {
+                let [(_, id)] = added.as_slice() else {
+                    return Err(alerts::no_alert(root));
+                };
+                saved_pin = Some(activity::pins::save(tx.conn(), *id, &key, duration).await?);
+            }
         }
         let change = Change::updated(
             Target::root(root),
@@ -1125,6 +1160,7 @@ impl Service {
             root_created_at: found.created_at,
             comment,
             taken_from: taken_from.map(|owner| owner.id.0),
+            pin: saved_pin,
         })?;
         Ok((dispositioned, change))
     }

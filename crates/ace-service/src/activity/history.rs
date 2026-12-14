@@ -47,6 +47,34 @@ pub struct History {
     pub warnings: Warnings,
     /// The newest visible detection can contradict even an exact match.
     pub latest_detection: Option<String>,
+    pub pin: Option<super::pins::Pin>,
+}
+
+impl History {
+    /// The confirmation and the write use the same evidence. A match alone
+    /// says nothing about failed checks or conflicting decisions.
+    pub fn can_pin(&self, alert: &crate::alert_preview::AlertPreview) -> bool {
+        self.clear_evidence()
+            && alert.analysis == crate::AnalysisState::Complete
+            && alert.detections.is_empty()
+            && alert.work.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    fn clear_evidence(&self) -> bool {
+        self.coverage == Coverage::Complete
+            && self.rule.is_some()
+            && self.version.is_some()
+            && !self.anchors.is_empty()
+            && !self.attributes.is_empty()
+            && self.warnings == Warnings::default()
+            && self.latest_detection.is_none()
+            && [&self.exact, &self.different].iter().all(|p| {
+                p.analyst_tp + p.automation_tp + p.unknown() == 0
+                    && p.examples
+                        .iter()
+                        .all(|prior| prior.warnings == Warnings::default())
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -319,7 +347,7 @@ impl Service {
                 actor,
                 "activity_history",
                 &crate::permission::ALERT_READ,
-                &|tx| Box::pin(self.history_in(tx.conn(), ids, detail, max_events)),
+                &|tx| Box::pin(self.history_in(tx.conn(), actor, ids, detail, max_events)),
             ),
         )
         .await;
@@ -336,7 +364,7 @@ impl Service {
     ) -> Option<History> {
         let result = tokio::time::timeout(
             Duration::from_secs(1),
-            self.history_in(tx.conn(), &[id], true, MAX_EVENTS),
+            self.history_in(tx.conn(), actor, &[id], true, MAX_EVENTS),
         )
         .await;
         Self::history_result(actor, &[id], result).ok()?.rows.pop()
@@ -365,6 +393,7 @@ impl Service {
     async fn history_in(
         &self,
         conn: &mut sqlx::PgConnection,
+        actor: &Actor,
         ids: &[Uuid],
         detail: bool,
         max_events: u32,
@@ -463,6 +492,7 @@ impl Service {
                 coverage,
                 rule: row.rule.clone(),
                 latest_detection: row.latest_detection.clone(),
+                pin: None,
                 version: row.version,
                 anchors: row.anchors.as_deref().cloned().unwrap_or_default(),
                 exact: examples(exact)?,
@@ -478,6 +508,9 @@ impl Service {
             && self.reads_comments()
             && let Some(history) = histories.first_mut()
         {
+            if history.clear_evidence() {
+                history.pin = self.active_pin(conn, actor, history.id).await?;
+            }
             let priors = history
                 .exact
                 .examples

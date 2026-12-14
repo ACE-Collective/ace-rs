@@ -27,6 +27,27 @@
         list.append(field);
     }
 
+    function pinOptions(reviewed, decision) {
+        review.querySelector(".pin-options")?.remove();
+        confirm.removeAttribute("formaction");
+        comment.required = false;
+        const label = review.querySelector('label[for="review-comment"]');
+        label.textContent = "Comment (optional)";
+        const template = reviewed && document.querySelector("#preview-content template[data-pin-choices]");
+        if (!template || !template.dataset.pinChoices.split(" ").includes(decision)) return;
+        comment.after(template.content.cloneNode(true));
+        const options = review.querySelector(".pin-options");
+        const pin = options.querySelector("input");
+        options.addEventListener("change", () => {
+            pin.value = options.querySelector("select").value;
+            comment.required = pin.checked;
+            label.textContent = pin.checked ? "Comment (required to pin)" : "Comment (optional)";
+            // An older server would silently discard the pin on its existing route.
+            if (pin.checked) confirm.formAction = "/alerts/disposition/recognition/pin";
+            else confirm.removeAttribute("formaction");
+        });
+    }
+
     function open(source, decision, single) {
         const options = source?.elements.disposition?.options;
         if (dialog.open || document.getElementById("alert-preview")?.open || !options ||
@@ -51,6 +72,7 @@
         };
         list.replaceChildren();
         if (reviewed) hidden("evidence", reviewed);
+        pinOptions(reviewed, decision);
         for (const field of targets) {
             const item = document.createElement("li");
             const id = document.createElement("code");
@@ -86,6 +108,7 @@
 
     function changed() {
         if (!dialog?.open || submitting || current()) return false;
+        pinOptions(false);
         warning.hidden = false;
         confirm.disabled = true;
         return true;

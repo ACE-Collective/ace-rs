@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO analysis.activity_pins\n            (comment_id, author_id, revision, disposition, rule, version, anchors, attributes, expires_at)\n           SELECT c.id, c.author_id, c.created_at, r.disposition, s.rule, s.version,\n                  s.anchors, s.attributes, now() + make_interval(hours => $2)\n           FROM analysis.alert_comments c\n           JOIN analysis.roots r ON r.id = c.root_id\n           JOIN analysis.activity s ON s.root_id = r.id AND s.alerted_at = r.alerted_at\n           WHERE c.id = $1 AND NOT s.pending AND s.reason IS NULL\n             AND s.rule = $3 AND s.version = $4 AND s.anchors = $5 AND s.attributes = $6\n           RETURNING comment_id, version, expires_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "comment_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "analysis.activity_pins",
+            "name": "comment_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "analysis.activity_pins",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.activity_pins",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int4",
+        "Text",
+        "Int4",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2dd22c130348d1a43db62c22c897e908ea3ef61bd9302c5a151f211418760eb8"
+}

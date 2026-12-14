@@ -2400,9 +2400,7 @@ async fn recognition_rows_keep_matches_and_changes_separate_for_trial_members() 
     assert!(!fragment.contains("Scheduled &#60;copy"));
 }
 
-#[tokio::test]
-async fn recognition_ages_the_same_review_by_the_database_clock() {
-    let mut stack = stack().await;
+async fn review_clock(stack: &Stack) -> ace_core::Db {
     // Keep the test clock on one connection so every queue read sees the time we set.
     let db = ace_core::Db::connect(&stack.test_db.config().clone().max_connections(1))
         .await
@@ -2412,12 +2410,22 @@ async fn recognition_ages_the_same_review_by_the_database_clock() {
          CREATE FUNCTION review_clock.now() RETURNS timestamptz LANGUAGE sql STABLE AS $$
              SELECT current_setting('test.read_at')::timestamptz
          $$;
+         CREATE FUNCTION review_clock.statement_timestamp() RETURNS timestamptz LANGUAGE sql STABLE AS $$
+             SELECT review_clock.now()
+         $$;
          SET search_path = review_clock, pg_catalog, public;
          SET test.read_at = '2026-07-02T15:00:00Z'",
     )
     .execute(db.pool())
     .await
     .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn recognition_ages_the_same_review_by_the_database_clock() {
+    let mut stack = stack().await;
+    let db = review_clock(&stack).await;
     stack.task.abort();
     let orchestrator = Orchestrator::new(Catalog::new(vec![]), Modes::ace3());
     stack.service = Service::new(db.clone(), orchestrator);
@@ -2580,26 +2588,68 @@ async fn recognition_rechecks_evidence_even_before_the_next_poll() {
     assert_no_decision(&stack, id).await;
 }
 
+type RecognitionTab = tokio::task::JoinHandle<std::io::Result<std::process::ExitStatus>>;
+
+fn recognition_tab(stack: &Stack, phase: &str) -> RecognitionTab {
+    browser_check(stack, "tests/recognition_browser.py", &[phase])
+}
+
+async fn wait_for_review(stack: &Stack, browser: &mut RecognitionTab, selections: i64) {
+    let pending = async {
+        loop {
+            if sqlx_count(
+                &stack.test_db,
+                "SELECT count(DISTINCT alert) FROM workspace_metrics.events WHERE kind='selection'",
+            )
+            .await
+                == selections
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        status = browser => panic!("browser exited before review: {status:?}"),
+        () = pending => {}
+    }
+}
+
+async fn stale_recognition_review(phase: &str) {
+    let stack = measured_recognition().await;
+    let (alice, session) = recognition_analyst(&stack).await;
+    let source = upload(&stack, 1, "store.example.org", 13).await;
+    let repeat = upload(&stack, 2, "store.example.org", 13).await;
+    index_uploads(&stack).await;
+    let form = pin_request(&stack, &session, source).await;
+    assert_eq!(
+        stack.post_review(&session, &form, PIN_ROUTE).await.status(),
+        StatusCode::OK
+    );
+    let mut browser = recognition_tab(&stack, phase);
+    if phase == "changed" {
+        wait_for_review(&stack, &mut browser, 1).await;
+        stack
+            .service
+            .disposition(&alice, repeat, "DELIVERY", None, None)
+            .await
+            .unwrap();
+    } else if phase == "access" {
+        wait_for_review(&stack, &mut browser, 1).await;
+        revoke_alert_grant(&stack, &alice, "read").await;
+    }
+    assert!(browser.await.unwrap().unwrap().success(), "{phase}");
+}
+
 #[tokio::test]
 #[ignore = "requires pinned Chromium on the dev container's loopback"]
 async fn recognition_browser() {
+    stale_recognition_review("expired").await;
+    stale_recognition_review("access").await;
+    stale_recognition_review("changed").await;
     let stack = measured_recognition().await;
-    let alice = user(&stack, "alice").await;
-    grant_alert_read(&stack, &alice).await;
-    grant_to(&stack, &alice, "alert", "write").await;
-    join_group(&stack, &alice, "Testers").await;
+    let (alice, _) = recognition_analyst(&stack).await;
     let first = upload(&stack, 1, "store.example.org", 13).await;
-    stack
-        .service
-        .disposition(
-            &alice,
-            first,
-            "FALSE_POSITIVE",
-            None,
-            Some("Approved daily backup"),
-        )
-        .await
-        .unwrap();
     let repeat = upload(&stack, 2, "store.example.org", 13).await;
     let changed = upload(&stack, 3, "new.example.org", 13).await;
     stack
@@ -2620,27 +2670,8 @@ async fn recognition_browser() {
                 SELECT $1,id,'lookup','lookup_analysis',1,'{}','Domain lookup failed' FROM o")
         .bind(outside).execute(db.pool()).await.unwrap();
     index_uploads(&stack).await;
-    let run = |phase: &str| browser_check(&stack, "tests/recognition_browser.py", &[phase]);
-    let mut browser = run("review");
-    // Only insert the contradictory result once the analyst opens the dialog.
-    let pending = async {
-        loop {
-            if sqlx_count(
-                &stack.test_db,
-                "SELECT count(*) FROM workspace_metrics.events WHERE kind='selection'",
-            )
-            .await
-                > 0
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::select! {
-        status = &mut browser => panic!("browser exited before review: {status:?}"),
-        () = pending => {}
-    }
+    let mut browser = recognition_tab(&stack, "review");
+    wait_for_review(&stack, &mut browser, 2).await;
     assert!(
         stack
             .service
@@ -2651,8 +2682,25 @@ async fn recognition_browser() {
             .disposition
             .is_none()
     );
+    let duration: bool = sqlx::query_scalar(
+        "SELECT p.expires_at = p.revision + interval '720 hours' FROM analysis.activity_pins p
+         JOIN analysis.alert_comments c ON c.id=p.comment_id WHERE c.root_id=$1",
+    )
+    .bind(first)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert!(duration);
     conflicting_check(&stack, repeat).await;
     assert!(browser.await.unwrap().unwrap().success());
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.activity_pins"
+        )
+        .await,
+        0
+    );
     let saved: (String,String) = sqlx::query_as("SELECT disposition,comment FROM analysis.roots JOIN analysis.alert_comments ON root_id=roots.id WHERE roots.id=$1")
         .bind(repeat).fetch_one(db.pool()).await.unwrap();
     assert_eq!(
@@ -2664,7 +2712,13 @@ async fn recognition_browser() {
         .execute(lock.conn())
         .await
         .unwrap();
-    assert!(run("unavailable").await.unwrap().unwrap().success());
+    assert!(
+        recognition_tab(&stack, "unavailable")
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
     lock.rollback().await.unwrap();
     sqlx::query("WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
             SELECT $1,'fqdn','host-' || i || '.example.org' FROM generate_series(1,8) i RETURNING id)
@@ -2672,7 +2726,13 @@ async fn recognition_browser() {
             SELECT $1,id,repeat('Long warning ',24) FROM o")
             .bind(outside).execute(db.pool()).await.unwrap();
     grant_to(&stack, &alice, "admin", "read").await;
-    assert!(run("visibility").await.unwrap().unwrap().success());
+    assert!(
+        recognition_tab(&stack, "visibility")
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
     for status in ["history_complete", "history_unavailable"] {
         let n:i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_metrics.events WHERE workspace='recognition' AND workspace_version=2 AND renderer='recognition' AND renderer_version=2 AND screen='preview' AND kind='exposure' AND outcome=$1").bind(status).fetch_one(db.pool()).await.unwrap();
         assert!(n > 0, "no preview exposure for {status}");
@@ -2750,20 +2810,7 @@ async fn recognition_refuses_confirmation_after_read_access_is_revoked() {
     let preview = get(&stack, &session, &path).await;
     let form = recognition_confirmation(id, attribute(&preview, "data-evidence").unwrap());
 
-    let Actor::User { id: user_id, .. } = alice else {
-        unreachable!()
-    };
-    let revoked = stack
-        .service
-        .revoke(
-            &bootstrap(),
-            &Holder::User(user_id),
-            &PermissionPattern::new("alert", "read").unwrap(),
-            Effect::Allow,
-        )
-        .await
-        .unwrap();
-    assert!(revoked);
+    revoke_alert_grant(&stack, &alice, "read").await;
     assert!(
         stack
             .service
@@ -2895,6 +2942,76 @@ async fn recognition_counts_refusals_on_the_submitted_review() {
     assert_eq!(saved, [*stored]);
 }
 
+async fn lock_alert(db: &ace_core::Db, id: uuid::Uuid) -> (ace_core::Tx<'static>, i32) {
+    let mut tx = db.begin().await.unwrap();
+    let blocker: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM analysis.roots WHERE id=$1 FOR UPDATE")
+            .bind(id)
+            .fetch_one(tx.conn())
+            .await
+            .unwrap();
+    (tx, blocker)
+}
+
+async fn wait_for_confirmation(db: &ace_core::Db, blocker: i32) {
+    // hang guard: only bound the wait for the service to reach the row lock.
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity
+                     WHERE datname=current_database() AND wait_event_type='Lock'
+                     AND $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(blocker)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recognition_pin_expires_while_confirmation_waits_for_the_alert_lock() {
+    let (stack, alice, _, _, repeat, comment) = pinned_upload().await;
+    let page = stack
+        .service
+        .activity_comparison(&alice, repeat)
+        .await
+        .unwrap();
+    assert_eq!(page.pin.unwrap().comment_id, comment);
+    let db = stack.test_db.db();
+    let (mut tx, blocker) = lock_alert(db, repeat).await;
+    // Compare only the comment ID. Moving the deadline must invalidate the
+    // review because the pin disappeared, not because its timestamp changed.
+    let check = |_: &ace_service::alert_preview::AlertPreview,
+                 history: Option<ace_service::activity::history::History>| {
+        Ok(history.unwrap().pin.map(|p| p.comment_id) == Some(comment))
+    };
+    let target = ace_service::DispositionTarget::from(repeat).with_preview_check(&check);
+    let write = stack
+        .service
+        .disposition(&alice, target, "FALSE_POSITIVE", None, Some("Reviewed"));
+    let expire = async {
+        wait_for_confirmation(db, blocker).await;
+        sqlx::query("UPDATE analysis.activity_pins SET expires_at = clock_timestamp()")
+            .execute(tx.conn())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let (result, ()) = tokio::join!(write, expire);
+    assert!(
+        matches!(result, Err(ace_service::ServiceError::Conflict(reason)) if reason.contains("Evidence changed"))
+    );
+    assert_no_decision(&stack, repeat).await;
+}
+
 #[tokio::test]
 async fn recognition_rechecks_after_waiting_for_the_alert_lock() {
     let (stack, session, id) = recognition_alert().await;
@@ -2926,35 +3043,10 @@ async fn recognition_rechecks_after_waiting_for_the_alert_lock() {
     let before = get(&stack, &session, &path).await;
     assert!(!before.contains("Destination on block list"));
     let form = recognition_confirmation(id, attribute(&before, "data-evidence").unwrap());
-    let mut tx = db.begin().await.unwrap();
-    let blocker: i32 =
-        sqlx::query_scalar("SELECT pg_backend_pid() FROM analysis.roots WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .fetch_one(tx.conn())
-            .await
-            .unwrap();
+    let (mut tx, blocker) = lock_alert(db, id).await;
     let write = stack.disposition_post(&session, &form);
     let commit_detection = async {
-        // hang guard: only bound the wait for the service to reach the row lock.
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
-            loop {
-                let waiting: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT FROM pg_stat_activity
-                     WHERE datname=current_database() AND wait_event_type='Lock'
-                     AND $1 = ANY(pg_blocking_pids(pid)))",
-                )
-                .bind(blocker)
-                .fetch_one(db.pool())
-                .await
-                .unwrap();
-                if waiting {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_confirmation(db, blocker).await;
         sqlx::query(
             "INSERT INTO analysis.detections(root_id,observable_id,description)
                      VALUES ($1,$2,'Destination on block list')",
@@ -3015,11 +3107,17 @@ async fn recognition_can_confirm_the_unavailable_history_it_showed() {
 
 #[tokio::test]
 async fn recognition_preserves_the_original_evidence_on_takeover_and_retry() {
-    for (kind, stale) in [
-        ("take-owned", false),
-        ("retry", false),
-        ("take-owned", true),
-        ("retry", true),
+    for (kind, stale, days, opt_out) in [
+        ("take-owned", false, Some("7"), false),
+        ("retry", false, Some("30"), false),
+        ("take-owned", false, Some("30"), true),
+        ("retry", false, Some("7"), true),
+        ("take-owned", true, Some("7"), false),
+        ("retry", true, Some("30"), false),
+        ("take-owned", false, None, false),
+        ("retry", false, None, false),
+        ("take-owned", true, None, false),
+        ("retry", true, None, false),
     ] {
         let (stack, alice, session) = signed_in(recognition()).await;
         join_group(&stack, &alice, "Testers").await;
@@ -3032,12 +3130,16 @@ async fn recognition_preserves_the_original_evidence_on_takeover_and_retry() {
         index_uploads(&stack).await;
         let path = format!("/alerts/{id}/preview?workspace=recognition");
         let token = attribute(&get(&stack, &session, &path).await, "data-evidence").unwrap();
-        let form = recognition_confirmation(id, token);
-        let result = stack
-            .post_review(&session, &form, "/alerts/disposition/recognition")
-            .await;
+        let mut form = recognition_confirmation(id, token.clone());
+        let route = if let Some(days) = days {
+            form.push(("pin", days.to_owned()));
+            PIN_ROUTE
+        } else {
+            "/alerts/disposition/recognition"
+        };
+        let result = stack.post_review(&session, &form, route).await;
         let page = result.text().await.unwrap();
-        let marker = format!(r#"action="/alerts/disposition/recognition" class="{kind}">"#);
+        let marker = format!(r#"action="{route}" class="{kind}">"#);
         assert!(
             page.contains(&marker),
             "the follow-up could reach an older writer"
@@ -3046,32 +3148,44 @@ async fn recognition_preserves_the_original_evidence_on_takeover_and_retry() {
         if kind == "retry" {
             grant_to(&stack, &alice, "alert", "write").await;
         }
-        let review = stack
-            .post_review(&session, &follow, "/alerts/disposition/recognition")
-            .await;
+        let review = stack.post_review(&session, &follow, route).await;
         assert_eq!(review.status(), StatusCode::OK);
         let page = review.text().await.unwrap();
-        let confirmed = drawn_form(
+        let mut confirmed = drawn_form(
             &page,
-            r#"id="disposition-review" method="post" action="/alerts/disposition/recognition">"#,
+            &format!(r#"id="disposition-review" method="post" action="{route}">"#),
             Some("confirm"),
         );
+        assert!(confirmed.contains(&("evidence".into(), token)));
+        let pin = confirmed.iter_mut().find(|(key, _)| key == "pin");
+        assert_eq!(pin.as_ref().map(|(_, value)| value.as_str()), days);
+        if opt_out {
+            assert!(page.contains(r#"<option value="none">Do not pin</option>"#));
+            pin.unwrap().1 = "none".into();
+        }
         if stale {
             conflicting_check(&stack, id).await;
-            let refusal = stack
-                .post_review(&session, &confirmed, "/alerts/disposition/recognition")
-                .await;
+            let refusal = stack.post_review(&session, &confirmed, route).await;
             assert_eq!(refusal.status(), StatusCode::CONFLICT);
             assert_no_decision(&stack, id).await;
             continue;
         }
-        let success = stack
-            .post_review(&session, &confirmed, "/alerts/disposition/recognition")
-            .await;
+        let success = stack.post_review(&session, &confirmed, route).await;
         assert_eq!(success.status(), StatusCode::OK);
         let summary = stack.service.alert(&alice, id).await.unwrap().summary;
         assert_eq!(summary.disposition.as_deref(), Some("FALSE_POSITIVE"));
         assert_eq!(summary.owner.unwrap().username, "alice");
+        let saved: Option<i32> = sqlx::query_scalar(
+            "SELECT extract(epoch FROM expires_at - revision)::int FROM analysis.activity_pins",
+        )
+        .fetch_optional(stack.test_db.db().pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            saved,
+            days.filter(|_| !opt_out)
+                .map(|d| d.parse::<i32>().unwrap() * 86400)
+        );
     }
 }
 
@@ -3165,4 +3279,574 @@ async fn recognition_analyst(stack: &Stack) -> (Actor, String) {
     grant_to(stack, &alice, "alert", "write").await;
     join_group(stack, &alice, "Testers").await;
     (alice, session_of(stack, "alice").await)
+}
+
+async fn pin_request(stack: &Stack, session: &str, id: uuid::Uuid) -> Vec<(&'static str, String)> {
+    let path = format!("/alerts/{id}/preview?workspace=recognition");
+    let preview = get(stack, session, &path).await;
+    let mut form = recognition_confirmation(id, attribute(&preview, "data-evidence").unwrap());
+    form.push(("pin", "7".to_owned()));
+    form
+}
+
+#[tokio::test]
+async fn recognition_requires_a_comment_only_to_pin_a_decision() {
+    let (stack, session, id) = recognition_alert().await;
+    index_uploads(&stack).await;
+    let mut form = pin_request(&stack, &session, id).await;
+    form.iter_mut().find(|(k, _)| *k == "comment").unwrap().1 = " \r\n ".to_owned();
+    let response = stack.post_review(&session, &form, PIN_ROUTE).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_no_decision(&stack, id).await;
+    form.pop();
+    assert_eq!(
+        stack.disposition_post(&session, &form).await.status(),
+        StatusCode::OK
+    );
+    let result: (String, i64) = sqlx::query_as("SELECT disposition, (SELECT count(*) FROM analysis.alert_comments WHERE root_id=$1) FROM analysis.roots WHERE id=$1")
+        .bind(id).fetch_one(stack.test_db.db().pool()).await.unwrap();
+    assert_eq!(result, ("FALSE_POSITIVE".into(), 0));
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.activity_pins"
+        )
+        .await,
+        0
+    );
+}
+
+const PIN_ROUTE: &str = "/alerts/disposition/recognition/pin";
+
+#[tokio::test]
+async fn recognition_pins_the_committed_comment_for_an_exact_repeat() {
+    let (stack, alice, session) = signed_in(recognition()).await;
+    let (group, _) = join_group(&stack, &alice, "Testers").await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let source = upload(&stack, 1, "store.example.org", 13).await;
+    let repeat = upload(&stack, 2, "store.example.org", 13).await;
+    index_uploads(&stack).await;
+    let form = pin_request(&stack, &session, source).await;
+    let response = stack.post_review(&session, &form, PIN_ROUTE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let db = stack.test_db.db();
+    let saved: (String, String, bool) = sqlx::query_as(
+        "SELECT r.disposition, c.comment, a.details->'pin'->>'comment_id'=c.id::text
+         FROM analysis.roots r JOIN analysis.alert_comments c ON r.id=c.root_id
+         JOIN service.audit a ON a.target_id=r.id::text AND action='disposition' WHERE r.id=$1",
+    )
+    .bind(source)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        saved,
+        ("FALSE_POSITIVE".into(), "Wait for checks".into(), true)
+    );
+    let bob = user(&stack, "bob").await;
+    grant_alert_read(&stack, &bob).await;
+    let Actor::User { id, .. } = bob else {
+        unreachable!()
+    };
+    stack
+        .service
+        .add_group_member(&alice, group, id)
+        .await
+        .unwrap();
+    let other = session_of(&stack, "bob").await;
+    let path = format!("/alerts/{repeat}/preview?workspace=recognition");
+    let html = get(&stack, &other, &path).await;
+    contains_all(
+        &html,
+        &["Pinned explanation", "alice", "Wait for checks", "Expires"],
+    );
+    assert!(!html.contains("Revoke pin"));
+    assert!(
+        stack
+            .service
+            .revoke(
+                &bootstrap(),
+                &Holder::User(id),
+                &PermissionPattern::new("alert", "read").unwrap(),
+                Effect::Allow
+            )
+            .await
+            .unwrap()
+    );
+    let refused = stack
+        .get(&path)
+        .header("cookie", cookie(&other))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    assert!(!refused.text().await.unwrap().contains("Wait for checks"));
+    assert_no_decision(&stack, repeat).await;
+}
+
+async fn pinned_upload() -> (Stack, Actor, String, uuid::Uuid, uuid::Uuid, i64) {
+    let (stack, alice, session) = signed_in(recognition()).await;
+    join_group(&stack, &alice, "Testers").await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let source = upload(&stack, 1, "store.example.org", 13).await;
+    let repeat = upload(&stack, 20, "store.example.org", 13).await;
+    index_uploads(&stack).await;
+    let form = pin_request(&stack, &session, source).await;
+    let response = stack.post_review(&session, &form, PIN_ROUTE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let comment = sqlx::query_scalar("SELECT comment_id FROM analysis.activity_pins")
+        .fetch_one(stack.test_db.db().pool())
+        .await
+        .unwrap();
+    (stack, alice, session, source, repeat, comment)
+}
+
+async fn revoke_alert_grant(stack: &Stack, actor: &Actor, grant: &str) {
+    let Actor::User { id, .. } = actor else {
+        unreachable!()
+    };
+    assert!(
+        stack
+            .service
+            .revoke(
+                &bootstrap(),
+                &Holder::User(*id),
+                &PermissionPattern::new("alert", grant).unwrap(),
+                Effect::Allow
+            )
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn recognition_hides_revoke_when_the_author_loses_write_access() {
+    let (stack, alice, session, _, repeat, _) = pinned_upload().await;
+    let path = format!("/alerts/{repeat}/preview?workspace=recognition");
+    assert!(get(&stack, &session, &path).await.contains("Revoke pin"));
+    revoke_alert_grant(&stack, &alice, "write").await;
+    let html = get(&stack, &session, &path).await;
+    assert!(html.contains("Pinned explanation"));
+    assert!(!html.contains("Revoke pin"));
+}
+
+#[tokio::test]
+async fn recognition_rechecks_both_grants_before_revoking_a_pin() {
+    for grant in ["read", "write"] {
+        let (stack, alice, session, _, repeat, comment) = pinned_upload().await;
+        let path = format!("/alerts/{repeat}/preview?workspace=recognition");
+        let revoke = format!("/alerts/pins/{comment}/revoke");
+        assert!(get(&stack, &session, &path).await.contains(&revoke));
+        revoke_alert_grant(&stack, &alice, grant).await;
+        let body: [(&str, String); 0] = [];
+        let response = stack.post_review(&session, &body, &revoke).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{grant}");
+        let saved: i64 = sqlx::query_scalar("SELECT comment_id FROM analysis.activity_pins")
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .unwrap();
+        assert_eq!(saved, comment);
+        assert_eq!(
+            sqlx_count(
+                &stack.test_db,
+                "SELECT count(*) FROM service.audit WHERE action='revoke_activity_pin'"
+            )
+            .await,
+            0
+        );
+    }
+}
+
+#[tokio::test]
+async fn recognition_only_the_author_can_revoke_a_pin_and_history_survives() {
+    let (stack, _, session, _, repeat, comment) = pinned_upload().await;
+    let bob = user(&stack, "bob").await;
+    grant_alert_read(&stack, &bob).await;
+    grant_to(&stack, &bob, "alert", "write").await;
+    let other = session_of(&stack, "bob").await;
+    let path = format!("/alerts/{repeat}/preview?workspace=recognition");
+    let revoke = format!("/alerts/pins/{comment}/revoke");
+    let body: [(&str, String); 0] = [];
+    let log = ace_testkit::LogCapture::this_thread();
+    assert_eq!(
+        stack.post_review(&other, &body, &revoke).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let logs = log.text();
+    let refusal = logs
+        .lines()
+        .find(|line| line.contains("WARN") && line.contains("revoke_activity_pin"))
+        .expect("missing pin revocation warning");
+    contains_all(
+        refusal,
+        &[
+            &format!("actor={bob}"),
+            &format!("comment_id={comment}"),
+            "action=",
+        ],
+    );
+    assert!(!refusal.contains("Wait for checks") && !refusal.contains("alice"));
+    let html = get(&stack, &session, &path).await;
+    contains_all(&html, &["Revoke pin", &revoke]);
+    let pending = recognition_confirmation(repeat, attribute(&html, "data-evidence").unwrap());
+    assert_eq!(
+        stack.post_review(&session, &body, &revoke).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let html = get(&stack, &session, &path).await;
+    assert!(!html.contains("Pinned explanation"));
+    contains_all(&html, &["Decision comment", "Wait for checks"]);
+    assert_eq!(
+        stack.disposition_post(&session, &pending).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_no_decision(&stack, repeat).await;
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM service.audit WHERE action='revoke_activity_pin'"
+        )
+        .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn recognition_rolls_back_if_activity_changes_after_the_comment_insert() {
+    let (stack, session, id) = recognition_alert().await;
+    index_uploads(&stack).await;
+    let form = pin_request(&stack, &session, id).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION change_version() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             UPDATE analysis.activity SET version = version + 1 WHERE root_id = NEW.root_id;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER change_version AFTER INSERT ON analysis.alert_comments
+             FOR EACH ROW EXECUTE FUNCTION change_version()",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let response = stack.post_review(&session, &form, PIN_ROUTE).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(response.text().await.unwrap().contains("Activity changed"));
+    assert_no_decision(&stack, id).await;
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.activity_pins"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM service.audit WHERE action='disposition'"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn recognition_a_failed_audit_rolls_back_the_pin_and_the_decision() {
+    let (stack, session, id) = recognition_alert().await;
+    index_uploads(&stack).await;
+    let form = pin_request(&stack, &session, id).await;
+    sqlx::query("ALTER TABLE service.audit ADD CONSTRAINT refuse_pin CHECK (NOT details ? 'pin')")
+        .execute(stack.test_db.db().pool())
+        .await
+        .unwrap();
+    let response = stack.post_review(&session, &form, PIN_ROUTE).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_no_decision(&stack, id).await;
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.activity_pins"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn recognition_shows_the_latest_eligible_pin_until_revocation() {
+    let (stack, alice, session, _, repeat, older) = pinned_upload().await;
+    let source = upload(&stack, 2, "store.example.org", 13).await;
+    index_uploads(&stack).await;
+    let mut form = pin_request(&stack, &session, source).await;
+    form.iter_mut()
+        .find(|(name, _)| *name == "comment")
+        .unwrap()
+        .1 = "Approved backup".into();
+    assert_eq!(
+        stack.post_review(&session, &form, PIN_ROUTE).await.status(),
+        StatusCode::OK
+    );
+    let newer: i64 = sqlx::query_scalar(
+        "SELECT comment_id FROM analysis.activity_pins WHERE revision >
+            (SELECT revision FROM analysis.activity_pins WHERE comment_id = $1)",
+    )
+    .bind(older)
+    .fetch_one(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let read = || stack.service.activity_comparison(&alice, repeat);
+    assert_eq!(read().await.unwrap().pin.unwrap().comment_id, newer);
+    stack
+        .service
+        .revoke_activity_pin(&alice, newer)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap().pin.unwrap().comment_id, older);
+}
+
+#[tokio::test]
+async fn recognition_pin_ends_at_expiry_even_outside_the_example_list() {
+    let (stack, alice, _, source, repeat, _) = pinned_upload().await;
+    for day in 2..=12 {
+        let id = upload(&stack, day, "store.example.org", 13).await;
+        stack
+            .service
+            .disposition(&alice, id, "FALSE_POSITIVE", None, None)
+            .await
+            .unwrap();
+    }
+    index_uploads(&stack).await;
+    let db = review_clock(&stack).await;
+    let reader = Service::new(
+        db.clone(),
+        Orchestrator::new(Catalog::new(vec![]), Modes::ace3()),
+    );
+    let expiry: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT expires_at FROM analysis.activity_pins WHERE expires_at = revision + interval '168 hours'"
+    ).fetch_one(db.pool()).await.unwrap();
+    for (instant, visible) in [
+        (expiry - chrono::TimeDelta::microseconds(1), true),
+        (expiry, false),
+    ] {
+        sqlx::query("SELECT set_config('test.read_at', $1, false)")
+            .bind(instant.to_rfc3339())
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let page = reader.activity_comparison(&alice, repeat).await.unwrap();
+        assert_eq!(page.exact.total, 12);
+        assert!(page.exact.examples.iter().all(|p| p.id != source));
+        assert_eq!(page.pin.map(|p| p.source), visible.then_some(source));
+    }
+}
+
+#[tokio::test]
+async fn recognition_pin_hides_on_evidence_changes_or_a_mixed_history() {
+    let (stack, alice, session, source, repeat, _) = pinned_upload().await;
+    let db = stack.test_db.db();
+    let path = format!("/alerts/{repeat}/preview?workspace=recognition");
+    let visible = async || {
+        get(&stack, &session, &path)
+            .await
+            .contains("Pinned explanation")
+    };
+    assert!(visible().await);
+    for (changed, restore, id) in [
+        (
+            "UPDATE analysis.activity SET version=2 WHERE root_id=$1",
+            "UPDATE analysis.activity SET version=1 WHERE root_id=$1",
+            repeat,
+        ),
+        (
+            "UPDATE analysis.activity SET pending=true WHERE root_id=$1",
+            "UPDATE analysis.activity SET pending=false WHERE root_id=$1",
+            repeat,
+        ),
+        (
+            "UPDATE analysis.roots SET pass=pass+1 WHERE id=$1",
+            "UPDATE analysis.roots SET pass=pass-1 WHERE id=$1",
+            source,
+        ),
+        (
+            "UPDATE analysis.roots SET pass=pass+1 WHERE id=$1",
+            "UPDATE analysis.roots SET pass=pass-1 WHERE id=$1",
+            repeat,
+        ),
+    ] {
+        sqlx::query(changed)
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(!visible().await, "{changed}");
+        sqlx::query(restore)
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        assert!(visible().await, "{restore}");
+    }
+    let prior = upload(&stack, 2, "other.example.org", 13).await;
+    index_uploads(&stack).await;
+    let other = get(
+        &stack,
+        &session,
+        &format!("/alerts/{prior}/preview?workspace=recognition"),
+    )
+    .await;
+    assert!(!other.contains("Pinned explanation"));
+    stack
+        .service
+        .disposition(&alice, prior, "DELIVERY", None, None)
+        .await
+        .unwrap();
+    let mixed = get(&stack, &session, &path).await;
+    contains_all(&mixed, &["Mixed prior decisions", "Decision comment"]);
+    assert!(!mixed.contains("Pinned explanation") && !mixed.contains("data-pin-choices"));
+    let form = pin_request(&stack, &session, repeat).await;
+    assert_eq!(
+        stack.post_review(&session, &form, PIN_ROUTE).await.status(),
+        StatusCode::CONFLICT
+    );
+    assert_no_decision(&stack, repeat).await;
+    stack
+        .service
+        .disposition(&alice, prior, "FALSE_POSITIVE", None, None)
+        .await
+        .unwrap();
+    assert!(visible().await);
+    conflicting_check(&stack, repeat).await;
+    assert!(!visible().await);
+    let queue = get(&stack, &session, "/alerts/list?workspace=recognition").await;
+    for id in [source, repeat, prior] {
+        assert!(queue.contains(&format!("id=\"alert-row-{id}\"")));
+    }
+}
+
+#[tokio::test]
+async fn recognition_pin_hides_when_only_the_source_changes() {
+    use ace_service::activity::Attribute;
+    let (stack, alice, _, source, repeat, _) = pinned_upload().await;
+    let read = || stack.service.activity_comparison(&alice, repeat);
+    assert_eq!(read().await.unwrap().pin.unwrap().source, source);
+    sqlx::query("UPDATE analysis.roots SET origin = jsonb_set(origin, '{details,events,0,destination}',to_jsonb('different.example.org'::text)) WHERE id=$1")
+        .bind(source).execute(stack.test_db.db().pool()).await.unwrap();
+    index_uploads(&stack).await;
+    let page = read().await.unwrap();
+    assert_eq!(
+        page.attributes["destination"],
+        Attribute::Text("store.example.org".into())
+    );
+    let prior = page
+        .different
+        .examples
+        .iter()
+        .find(|p| p.id == source)
+        .unwrap();
+    assert_eq!(
+        prior.attributes["destination"],
+        Attribute::Text("different.example.org".into())
+    );
+    assert_eq!(page.pin, None);
+}
+
+#[tokio::test]
+async fn recognition_pin_requires_the_original_decision_and_comment_revision() {
+    for change in [
+        "edit",
+        "delete",
+        "replace",
+        "source detection",
+        "both destinations",
+    ] {
+        let (stack, alice, session, source, repeat, comment) = pinned_upload().await;
+        let path = format!("/alerts/{repeat}/preview?workspace=recognition");
+        let before = get(&stack, &session, &path).await;
+        assert!(before.contains("Pinned explanation"));
+        match change {
+            "edit" => {
+                stack
+                    .service
+                    .edit_alert_comment(&alice, source, comment, "Revised reason")
+                    .await
+                    .unwrap();
+            }
+            "delete" => stack
+                .service
+                .delete_alert_comment(&alice, source, comment)
+                .await
+                .unwrap(),
+            "replace" => {
+                for disposition in ["DELIVERY", "FALSE_POSITIVE"] {
+                    stack
+                        .service
+                        .disposition(&alice, source, disposition, None, None)
+                        .await
+                        .unwrap();
+                    assert!(
+                        !get(&stack, &session, &path)
+                            .await
+                            .contains("Pinned explanation")
+                    );
+                }
+            }
+            "source detection" => conflicting_check(&stack, source).await,
+            _ => {
+                sqlx::query("UPDATE analysis.roots SET origin = jsonb_set(origin, '{details,events,0,destination}',to_jsonb('different.example.org'::text)) WHERE id=$1 OR id=$2")
+                    .bind(source).bind(repeat).execute(stack.test_db.db().pool()).await.unwrap();
+                index_uploads(&stack).await;
+            }
+        }
+        let after = get(&stack, &session, &path).await;
+        assert!(!after.contains("Pinned explanation"), "{change}");
+        if change == "edit" {
+            contains_all(&after, &["Decision comment (edited)", "Revised reason"]);
+        }
+        if matches!(change, "edit" | "delete") {
+            assert!(!after.contains("Wait for checks"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn recognition_refuses_to_pin_invalid_requests_even_with_fresh_evidence() {
+    let (stack, session, id) = recognition_alert().await;
+    index_uploads(&stack).await;
+    let form = pin_request(&stack, &session, id).await;
+    for (days, decision) in [("0", "FALSE_POSITIVE"), ("7", "DELIVERY")] {
+        let mut request = form.clone();
+        for (key, value) in &mut request {
+            match *key {
+                "disposition" | "confirm" => *value = decision.to_owned(),
+                "pin" => *value = days.to_owned(),
+                _ => (),
+            }
+        }
+        let response = stack.post_review(&session, &request, PIN_ROUTE).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_no_decision(&stack, id).await;
+    }
+    let db = stack.test_db.db();
+    sqlx::query("WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
+            VALUES ($1,'fqdn','store.example.org') RETURNING id)
+            INSERT INTO analysis.results(root_id,observable_id,module,analysis_type,schema_version,details,error)
+            SELECT $1,id,'lookup','lookup_analysis',1,'{}','Domain lookup failed' FROM o")
+        .bind(id).execute(db.pool()).await.unwrap();
+    let failed = pin_request(&stack, &session, id).await;
+    assert_eq!(
+        stack
+            .post_review(&session, &failed, PIN_ROUTE)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_no_decision(&stack, id).await;
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.activity_pins"
+        )
+        .await,
+        0
+    );
 }

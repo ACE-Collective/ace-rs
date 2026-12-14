@@ -183,6 +183,45 @@ pub(crate) async fn delete_alert_comment_records_its_row(db: &Db) -> String {
     row.action
 }
 
+// The audit suite shares a database full of unindexed alerts. Seed the
+// reference directly so revocation can run before the backfill finishes.
+pub(crate) async fn seed_pin(db: &Db, comment: i64) {
+    sqlx::query(
+        "INSERT INTO analysis.activity_pins
+             (comment_id,author_id,revision,disposition,rule,version,anchors,attributes,expires_at)
+         SELECT id,author_id,created_at,'FALSE_POSITIVE','scheduled-upload',1,'{}','{}',
+             created_at + interval '168 hours'
+         FROM analysis.alert_comments WHERE id = $1",
+    )
+    .bind(comment)
+    .execute(db.pool())
+    .await
+    .unwrap();
+}
+
+pub(crate) async fn revoke_activity_pin_records_its_row(db: &Db) -> String {
+    let actor = admin(db).await;
+    let root = an_alert(db).await;
+    let service = service(db);
+    let id = before_the_audit_breaks(&service, &actor, root).await;
+    seed_pin(db, id).await;
+    let expires = comments_on(db, root).await[0].created_at + chrono::TimeDelta::days(7);
+    service.revoke_activity_pin(&actor, id).await.unwrap();
+    let row = last_audit(db).await;
+    assert_eq!(
+        row,
+        AuditRow {
+            actor: boss_json(),
+            action: "revoke_activity_pin".to_owned(),
+            target: ("alert_comment".to_owned(), id.to_string()),
+            before: Some(json!({"comment_id":id,"version":1,"expires_at":expires})),
+            after: None,
+            details: json!({}),
+        }
+    );
+    row.action
+}
+
 /// A comment on `root` for the audit's failure to leave alone.
 pub(crate) async fn before_the_audit_breaks(service: &Service, actor: &Actor, root: Uuid) -> i64 {
     service
@@ -216,6 +255,13 @@ pub(crate) async fn attempts_with_the_audit_broken(
                 .edit_alert_comment(actor, root, comment, "after")
                 .await
                 .map(|_| ())
+                .expect_err("refused"),
+        ),
+        (
+            "revoke_activity_pin",
+            service
+                .revoke_activity_pin(actor, comment)
+                .await
                 .expect_err("refused"),
         ),
         (

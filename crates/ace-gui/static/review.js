@@ -185,9 +185,10 @@
     function visible() {
         review.focus(focused());
         if (!review.focused || !pending || paused) return;
-        const {id, screen, requested, transfer} = pending;
+        const {id, screen, requested: started, transfer} = pending;
         pending = null;
-        review.show(id, screen, requested, transfer, transfer?.switchTo === workspace);
+        review.show(id, screen, started, transfer, transfer?.switchTo === workspace);
+        if (screen === "preview") requested = null;
         if (result) review.pause();
         else if (form && !dialog) review.record("selection");
         else if (screen === "investigation") review.record("investigation");

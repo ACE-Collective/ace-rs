@@ -20,6 +20,7 @@ pub(crate) struct Target {
 
 #[derive(Default)]
 pub(crate) struct Review {
+    pub(crate) pin_days: Option<String>,
     pub(crate) evidence: Option<String>,
     pub(crate) disposition: String,
     pub(crate) targets: Vec<Target>,
@@ -33,6 +34,9 @@ impl Review {
     // Older writers ignore evidence fields. They must reject this POST even
     // if an open tab submits the form after a rollback.
     pub(crate) fn action(&self, layout: &Layout) -> &'static str {
+        if self.pin_days.is_some() {
+            return "/alerts/disposition/recognition/pin";
+        }
         if self.evidence.is_some()
             || layout
                 .renderer
@@ -115,6 +119,7 @@ pub(crate) async fn review(
     render(&ReviewPage {
         layout,
         review: Review {
+            pin_days: one(form, "pin").map(str::to_owned),
             evidence: one(form, "evidence").map(str::to_owned),
             disposition,
             targets,
