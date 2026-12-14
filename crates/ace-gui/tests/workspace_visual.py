@@ -65,7 +65,7 @@ def palette(page, renderer):
         const link = row.querySelector("[data-preview]");
         const panel = document.querySelector("#preview-content");
         const actions = document.querySelector("#cursor").getBoundingClientRect();
-        return getComputedStyle(row).boxShadow.includes("inset") &&
+        return getComputedStyle(row.cells[0]).boxShadow.includes("inset") &&
             getComputedStyle(link).outlineWidth === "2px" &&
             Number(getComputedStyle(link).fontWeight) >= 600 &&
             getComputedStyle(panel).overflowY === "auto" &&

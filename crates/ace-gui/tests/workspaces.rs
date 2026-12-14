@@ -1760,6 +1760,32 @@ async fn inline_ownership_requires_an_existing_alert() {
 
 #[tokio::test]
 #[ignore = "requires pinned Chromium on the dev container's loopback"]
+async fn commonalities_browser() {
+    let (stack, _, _) = signed_in(stable("classic", ace_gui::workspace::REGISTERED)).await;
+    let mut ids = Vec::new();
+    for title in ["Invoice", "Receipt", "Upload", "Download"] {
+        ids.push(list_alert(&stack, title, "2026-01-12T10:35:00Z", None).await);
+    }
+    // Two pairs share a single host between them. The first pair has enough
+    // shared hosts to fold into one column until the analyst expands it.
+    sqlx::query(
+        "INSERT INTO analysis.observables(root_id,type,value)
+         SELECT id,'hostname','mail-' || n FROM unnest($1::uuid[]) id, generate_series(1,11) n
+         UNION ALL SELECT id,'hostname','files-' || n FROM unnest($2::uuid[]) id, generate_series(1,2) n
+         UNION ALL SELECT id,'hostname','shared' FROM unnest($3::uuid[]) id",
+    )
+    .bind(&ids[..2])
+    .bind(&ids[2..])
+    .bind([ids[0], ids[2]])
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+    let result = browser_check(&stack, "tests/commonalities_browser.py", &[]);
+    assert!(result.await.unwrap().unwrap().success());
+}
+
+#[tokio::test]
+#[ignore = "requires pinned Chromium on the dev container's loopback"]
 async fn workbench_browser() {
     let metrics = ace_sdk::overlay::WorkspaceMetrics {
         enabled: true,

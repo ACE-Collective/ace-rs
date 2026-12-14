@@ -44,6 +44,23 @@ def tick(i):
     click(f'input[form=bulk][value="{ids[i]}"]')
 
 
+def has_edge(i):
+    # The checked cell can cover a shadow on its row. Compare the painted
+    # edge with the adjacent padding while the comment has focus.
+    x, y = read(f'''(() => {{
+        const cell = document.getElementById("alert-row-{ids[i]}").cells[0];
+        cell.scrollIntoView({{block:"center"}});
+        const box = cell.getBoundingClientRect();
+        return [Math.round(box.left + scrollX), Math.round(box.top + scrollY + box.height / 2)];
+    }})()''')
+
+    def pixel(offset):
+        clip = dict(x=x + offset, y=y, width=1, height=1, scale=1)
+        return page.call("Page.captureScreenshot", format="png", clip=clip)["data"]
+
+    return pixel(1) != pixel(6)
+
+
 def hold(path, name, *, drop=False):
     # Delay only delivery. The real server has already handled the request.
     read(f'''{{const send = window.fetch;
@@ -123,8 +140,14 @@ if sys.argv[3] == "event":
     ready(6)
     assert read('document.querySelector("#bench-status .save-to-event [name=alert]")?.value') == ids[5]
     assert ids[5] in read('document.querySelector("#bench-status").innerText')
+    visual.viewport(page)
     tick(4)
     tick(6)
+    read('document.querySelector("#cursor textarea").focus()')
+    assert read('document.activeElement.name') == "comment"
+    assert read('document.querySelectorAll("#alert-list tr:has(:checked)").length') == 2
+    assert has_edge(6) and not has_edge(4)
+    visual.capture(page, "checked")
     click("#bulk button.primary")
     confirm()
     wait("completed preview", 'document.querySelector("#bench-warning").textContent.includes("changed")')
@@ -343,9 +366,25 @@ assert read("location.href") == queue_url
 page.open("/?f=owner:None&workspace=workbench")
 read('document.querySelector(".save-filter input[name=name]").value = "Unowned"; document.querySelector(".save-filter").requestSubmit()')
 wait("saved filters", 'document.querySelector(".saved-filters li:last-child a")?.textContent === "Unowned"')
-read('window.wasHere = true; document.querySelector(".saved-filters li:last-child a").click()')
-wait("unowned queue", 'document.readyState === "complete" && !window.wasHere && document.body?.dataset.renderer === "workbench"')
-assert not read(f'document.getElementById("alert-row-{ids[1]}")')
+
+
+def open_view(name):
+    assert read(f'''(() => {{
+        const links = [...document.querySelectorAll('nav[aria-label="Saved views"] a')];
+        const link = links.find(a => a.textContent.trim() === "{name}");
+        if (!link?.offsetHeight) return false;
+        window.wasHere = true;
+        link.click();
+        return true;
+    }})()'''), name
+    wait(name, 'document.readyState === "complete" && !window.wasHere && document.body?.dataset.renderer === "workbench"')
+
+
+open_view("All alerts")
+assert read(f'document.getElementById("alert-row-{ids[1]}")?.offsetHeight')
+open_view("Unowned")
+assert read(f'document.getElementById("alert-row-{ids[1]}") === null')
+assert read(f'document.getElementById("alert-row-{ids[6]}")?.offsetHeight')
 
 
 def change_owner(i, take):
@@ -370,7 +409,7 @@ position = 'Math.round(document.querySelector("[data-preview][aria-current]").ge
 read('document.querySelector("#cursor textarea").value = "Draft"; document.querySelector("#cursor textarea").focus()')
 before = read(position)
 change_owner(2, True)
-assert read('getComputedStyle(document.querySelector("tr:has([aria-current])")).boxShadow.includes("inset")')
+assert read('getComputedStyle(document.querySelector("tr:has([aria-current]) td:first-child")).boxShadow.includes("inset")')
 assert read(position) == before, (before, read(position))
 assert read('document.activeElement.name') == "comment"
 change_owner(2, False)

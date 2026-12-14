@@ -75,6 +75,9 @@ assert view("changes") == ids[:2]
 assert read('document.querySelector("#activity-count").textContent') == "2 shown on this page"
 key("j")
 outside = ready(0)
+scores = read('''[...document.querySelectorAll("#preview-content .prior-score")].map(group =>
+    [group.querySelector("strong").innerText, group.querySelector("h4").innerText])''')
+assert ["2", "3 different · 1 FP · 1 TP · 1 open"] in scores, scores
 for text in ["Outside window", "In window", "Failed check", "Analysis incomplete", "Mixed prior decisions"]:
     assert text in outside, outside
 assert outside.index("Failed check") < outside.index("Recurring activity")
@@ -121,6 +124,13 @@ assert read('document.querySelector("#preview-content .activity-warning a").hash
 assert read('document.querySelector("#preview-content").innerText.indexOf("Destination on block list") < document.querySelector("#preview-content").innerText.indexOf("Approved daily backup")')
 assert read('document.querySelector("#activity-view button[value=warnings] b").textContent') == "2"
 assert read('getComputedStyle(document.querySelector("#preview-content .activity-warning"), "::before").content.includes("⚠")')
+read("window.confirm = message => { window.warning = message; return false; }")
+click("#activity-view button[value=missing]")
+assert read("window.warning")
+assert read('document.querySelector("#activity-view [aria-pressed=true]").value') == ""
+assert read('document.querySelector("[data-preview][aria-current]").dataset.preview') == ids[2]
+assert read('document.querySelector("#preview-content h2 a").pathname') == "/alerts/" + ids[2]
+assert read('document.querySelector("#cursor textarea").value') == "Checked the exception"
 visual.capture(page, "conflict")
 key("f")
 visual.capture(page, "confirm")
