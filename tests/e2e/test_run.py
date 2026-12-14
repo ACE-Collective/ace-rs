@@ -362,9 +362,19 @@ class UseSiteDrainTests(unittest.TestCase):
         self.assertEqual(e2e.ENV[e2e.PREFIX + "SITE"], original_site)
 
     def test_failed_attribute_lookup_fails_before_restarting(self) -> None:
-        """Errors, missing attribute maps, missing count fields, and invalid count values during
-        queue attribute lookups fail before restarting core with an actionable error."""
+        """Errors, malformed ListQueues responses, repeated pagination tokens, missing attribute
+        maps, missing count fields, and invalid count values fail before restarting core with an
+        actionable error."""
         queue_url = "http://aws:4566/000000000000/ace-rs-parsers"
+        repeated_token_calls = 0
+
+        def repeated_next_token(_action: str, _payload: dict) -> dict:
+            nonlocal repeated_token_calls
+            repeated_token_calls += 1
+            if repeated_token_calls > 2:
+                raise AssertionError("pagination loop exceeded 2 pages")
+            return {"QueueUrls": [queue_url], "NextToken": "page-loop"}
+
         cases = [
             (
                 "http-error",
@@ -442,6 +452,21 @@ class UseSiteDrainTests(unittest.TestCase):
                 "no-work-queues-listed",
                 lambda _a, _p: {"QueueUrls": ["http://aws:4566/000000000000/ace-rs-parsers-dlq"]},
                 ("no SQS work queues",),
+            ),
+            (
+                "list-queues-non-dict",
+                lambda _a, _p: ["not-a-dict"],
+                ("ListQueues", "unexpected response"),
+            ),
+            (
+                "list-queues-non-list-urls",
+                lambda _a, _p: {"QueueUrls": None},
+                ("ListQueues", "invalid QueueUrls"),
+            ),
+            (
+                "list-queues-repeated-next-token",
+                repeated_next_token,
+                ("ListQueues", "repeated NextToken", "page-loop"),
             ),
         ]
 
