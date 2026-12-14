@@ -279,6 +279,73 @@ fn the_view_function_draws_a_fixture_tree() {
     assert!(pinned.contains("Open by default"));
 }
 
+/// Opening an investigation borrows the tree fragment to compute its version instead of cloning the
+/// tree lines, and keeps the same version and rendered markup.
+#[test]
+fn opening_an_investigation_versions_the_tree_without_cloning_it() {
+    use std::cell::Cell;
+
+    use ace_gui::workspace::{Investigation, Workspace};
+
+    thread_local! {
+        static VERSIONED_LINES_PTR: Cell<usize> = const { Cell::new(0) };
+    }
+
+    const TRACKING: Workspace = Workspace {
+        id: "tracking",
+        name: "Tracking",
+        version: 1,
+        stylesheet: None,
+        queue: None,
+        preview: None,
+        investigation: Some(Investigation {
+            tree: |fragment| {
+                VERSIONED_LINES_PTR.with(|ptr| ptr.set(fragment.tree.lines.as_ptr() as usize));
+                fragment.render()
+            },
+            ..Investigation::CLASSIC
+        }),
+    };
+
+    let (tree, comments) = fixture_tree();
+    for (mode, option) in [
+        (TreeMode::Detections, None),
+        (TreeMode::Full, Some(TreeMode::Full)),
+    ] {
+        VERSIONED_LINES_PTR.with(|ptr| ptr.set(0));
+        let mut layout = Layout::new("n0nce", Theme::Light, Some("alice".to_owned()), "/alerts/x");
+        layout.renderer = Some(&TRACKING);
+        let page = AlertPage::with(
+            layout,
+            &tree,
+            &comments,
+            &ObservableActions::empty(),
+            &std::collections::BTreeMap::new(),
+            PageOptions {
+                tree: option,
+                ..PageOptions::default()
+            },
+        )
+        .expect("a page");
+
+        assert!(!page.tree.lines.is_empty(), "fixture draws lines");
+        let rendered_ptr = VERSIONED_LINES_PTR.with(Cell::get);
+        assert_eq!(
+            rendered_ptr,
+            page.tree.lines.as_ptr() as usize,
+            "versioning borrowed the page's tree instead of a clone ({mode:?})"
+        );
+        let (expected_html, expected_version) = AlertTreeFragment {
+            tree: tree_view_in(&tree, &comments, &ObservableActions::empty(), mode),
+        }
+        .render_versioned()
+        .expect("renders");
+        assert_eq!(page.version, expected_version);
+        let page_html = page.render().expect("renders page");
+        assert!(page_html.contains(&expected_html));
+    }
+}
+
 /// PLAN.md 7.6: what the core's hooks did shows as ace3's alert page shows it: the alert's own
 /// detections, the Observable Modifier Rules card with what a rule's `ignore` took out, a display value,
 /// and an ignored observable left out of the tree, each module's text escaped.
