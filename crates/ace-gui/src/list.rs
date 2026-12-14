@@ -1845,6 +1845,8 @@ pub(crate) async fn bulk_disposition(
             }
         }
     };
+    let mut unattempted = 0usize;
+    let mut unattempted_reason: Option<String> = None;
     for entry in entries {
         let index = match entry {
             Entry::Bad(raw) => {
@@ -1918,6 +1920,16 @@ pub(crate) async fn bulk_disposition(
                     Some(error @ (ServiceError::NotFound(_) | ServiceError::Conflict(_))) => {
                         failed.push((id, error.to_string()));
                     }
+                    Some(ServiceError::Unavailable(why)) => {
+                        if failure_status == StatusCode::CONFLICT {
+                            failure_status = StatusCode::SERVICE_UNAVAILABLE;
+                        }
+                        unattempted += 1;
+                        if unattempted_reason.is_none() {
+                            unattempted_reason = Some(why);
+                        }
+                        failed.push((id, "it couldn't be dispositioned".to_owned()));
+                    }
                     Some(error) => {
                         failure_status = StatusCode::INTERNAL_SERVER_ERROR;
                         tracing::error!(actor = %viewer.actor, alert = %id, error = &error as &dyn std::error::Error, "a bulk disposition failed");
@@ -1926,6 +1938,16 @@ pub(crate) async fn bulk_disposition(
                 }
             }
         }
+    }
+    if unattempted > 0 {
+        tracing::error!(
+            actor = %viewer.actor,
+            unattempted,
+            completed = done.len(),
+            total = targets.len(),
+            reason = unattempted_reason.as_deref().unwrap_or(""),
+            "a bulk disposition stopped before attempting remaining alerts"
+        );
     }
     // One bounded wait for the entire selection, after every audit transaction.
     if !metrics.is_empty() && viewer.layout.workspace_fallback {

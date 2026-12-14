@@ -5297,3 +5297,179 @@ async fn bulk_disposition_checks_alert_write_once_per_request_and_rechecks_after
         assert_eq!(disp.as_deref(), Some("FALSE_POSITIVE"));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bulk_disposition_logs_mid_batch_pool_interruption_once() {
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+
+    let mut alerts = Vec::new();
+    for i in 0..4 {
+        let time = format!("2026-01-01T11:{i:02}:00Z");
+        alerts.push(list_alert(&stack, &format!("pool-stop-{i}"), &time, None).await);
+    }
+    let mut review_form = vec![
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+        ("next", "/".to_owned()),
+    ];
+    review_form.extend(alerts.iter().map(|id| ("alert", id.to_string())));
+    let review = stack.disposition_post(&session, &review_form).await;
+    assert_eq!(review.status(), StatusCode::OK);
+    let confirm = confirmation(&review.text().await.expect("review page"));
+
+    // Serve the confirmation on a dedicated pool so closing it mid-batch leaves `stack.test_db`
+    // open for lock coordination and post-request assertions.
+    let dedicated = ace_core::Db::connect(stack.test_db.config())
+        .await
+        .expect("connects dedicated pool");
+    let dedicated_service = Service::new(
+        dedicated.clone(),
+        Orchestrator::new(Catalog::new(vec![]), Modes::ace3()),
+    )
+    .with_actions(test_actions());
+    let dedicated_gui =
+        Gui::with_limits(dedicated_service, Transport::Plain, LiveLimits::default());
+    let (url, server_task) = serve_gui(&dedicated_gui).await;
+
+    // Hold a row lock on the first alert so the confirmation passes authentication and the
+    // up-front `alert:write` check, then pauses inside the first alert's transaction.
+    let mut blocker = stack.test_db.db().begin().await.expect("starts blocker tx");
+    sqlx::query("SELECT 1 FROM analysis.roots WHERE id = $1 FOR UPDATE")
+        .bind(alerts[0])
+        .fetch_one(blocker.conn())
+        .await
+        .expect("locks first alert");
+
+    // The HTTP handler logs on a worker thread.
+    let captured = ace_testkit::LogCapture::all_threads();
+    let http = stack.http.clone();
+    let post_url = format!("{url}/alerts/disposition/review");
+    let cookie_header = cookie(&session);
+    let post_task = tokio::spawn(async move {
+        http.post(post_url)
+            .header("cookie", cookie_header)
+            .header("sec-fetch-site", "same-origin")
+            .form(&confirm)
+            .send()
+            .await
+            .expect("posts confirmation")
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let blocked: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .expect("reads pg_stat_activity");
+            if blocked >= 1 {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("handler reached locked first alert");
+
+    // Close the dedicated pool while the first alert's transaction holds its connection: the
+    // first alert commits once unblocked, the second fails with PoolClosed, and the remaining two
+    // are reported as unattempted without retrying acquire().
+    let close_pool = dedicated.pool().clone();
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+    let close_task = tokio::spawn(async move {
+        let close_fut = close_pool.close();
+        closed_tx
+            .send(close_pool.is_closed())
+            .expect("sends pool closed status");
+        close_fut.await;
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), closed_rx)
+            .await
+            .expect("pool close starts")
+            .expect("close signal received"),
+        "pool closes before releasing blocker"
+    );
+    drop(blocker);
+
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(30), post_task)
+        .await
+        .expect("confirmation finishes")
+        .expect("post task did not panic");
+    tokio::time::timeout(std::time::Duration::from_secs(10), close_task)
+        .await
+        .expect("pool close finishes")
+        .expect("pool close task did not panic");
+    server_task.abort();
+
+    assert_eq!(answer.status(), StatusCode::OK);
+    let page = answer.text().await.expect("summary page");
+    assert!(page.contains("1 alert dispositioned, 3 not."), "{page}");
+    for failed_id in &alerts[1..] {
+        assert!(
+            page.contains(&format!("{failed_id}: it couldn&#39;t be dispositioned")),
+            "missing failure entry for {failed_id}: {page}"
+        );
+    }
+
+    let first_disp: Option<String> =
+        sqlx::query_scalar("SELECT disposition FROM analysis.roots WHERE id = $1")
+            .bind(alerts[0])
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .expect("reads first disposition");
+    assert_eq!(first_disp.as_deref(), Some("FALSE_POSITIVE"));
+    for unattempted in &alerts[1..] {
+        let disp: Option<String> =
+            sqlx::query_scalar("SELECT disposition FROM analysis.roots WHERE id = $1")
+                .bind(unattempted)
+                .fetch_one(stack.test_db.db().pool())
+                .await
+                .expect("reads disposition");
+        assert_eq!(disp, None);
+    }
+
+    let logs = captured.text();
+    let per_alert_errors: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains("ERROR") && line.contains("a bulk disposition failed"))
+        .collect();
+    assert_eq!(
+        per_alert_errors.len(),
+        1,
+        "expected 1 per-alert ERROR for the failing alert, saw {}: {logs}",
+        per_alert_errors.len()
+    );
+    assert!(
+        per_alert_errors[0].contains(&alerts[1].to_string()),
+        "expected failing alert {} in error log: {}",
+        alerts[1],
+        per_alert_errors[0]
+    );
+    let summary_errors: Vec<&str> = logs
+        .lines()
+        .filter(|line| {
+            line.contains("ERROR")
+                && line.contains("a bulk disposition stopped before attempting remaining alerts")
+        })
+        .collect();
+    assert_eq!(
+        summary_errors.len(),
+        1,
+        "expected 1 summary ERROR for unattempted alerts, saw {}: {logs}",
+        summary_errors.len()
+    );
+    assert!(
+        summary_errors[0].contains(&format!("actor={alice}"))
+            && summary_errors[0].contains("unattempted=2")
+            && summary_errors[0].contains("completed=1")
+            && summary_errors[0].contains("total=4"),
+        "{}",
+        summary_errors[0]
+    );
+}

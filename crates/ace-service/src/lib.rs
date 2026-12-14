@@ -564,6 +564,19 @@ impl From<sqlx::Error> for ServiceError {
     }
 }
 
+fn is_pool_or_connection_error(error: &ServiceError) -> bool {
+    matches!(
+        error,
+        ServiceError::Orchestrator(
+            OrchestratorError::Db(DbError::Sqlx(
+                sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_)
+            )) | OrchestratorError::Queue(ace_core::queue::QueueError::Db(DbError::Sqlx(
+                sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_)
+            )))
+        )
+    )
+}
+
 impl Retryable for ServiceError {
     fn is_retryable(&self) -> bool {
         match self {
@@ -962,6 +975,9 @@ impl Service {
     /// Authorization is scoped to this call and is not cached across requests. Each distinct alert
     /// runs in its own audited transaction with its own row lock, reviewed-decision check, frozen
     /// check, and ownership check, so mixed outcomes commit and audit successes independently.
+    /// When a transaction fails with a pool or connection error, remaining distinct targets are
+    /// not attempted and receive [`ServiceError::Unavailable`] so committed outcomes are still
+    /// returned.
     pub async fn bulk_disposition<'a>(
         &self,
         actor: &Actor,
@@ -992,8 +1008,18 @@ impl Service {
 
         let mut seen = std::collections::HashSet::with_capacity(targets.len());
         let mut outcomes = Vec::with_capacity(targets.len());
+        let mut interrupted = false;
         for &target in targets {
             if !seen.insert(target.id) {
+                continue;
+            }
+            if interrupted {
+                outcomes.push(BulkDispositionOutcome {
+                    alert: target.id,
+                    result: Err(ServiceError::Unavailable(
+                        "the database connection failed before this alert was attempted".to_owned(),
+                    )),
+                });
                 continue;
             }
             let take_from = takes.get(&target.id).copied();
@@ -1007,6 +1033,11 @@ impl Service {
                     })
                 })
                 .await;
+            if let Err(ref error) = result
+                && is_pool_or_connection_error(error)
+            {
+                interrupted = true;
+            }
             outcomes.push(BulkDispositionOutcome {
                 alert: target.id,
                 result,

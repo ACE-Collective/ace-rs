@@ -1348,3 +1348,151 @@ async fn bulk_disposition_keeps_preview_check_under_each_alerts_row_lock() {
     );
     assert_eq!(row(db, reject).await.disposition, None);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bulk_disposition_stops_on_pool_failure_but_continues_on_per_alert_db_error() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let alice_id = UserId(Uuid::from_u128(0xB8));
+    let alice = user(alice_id);
+    may_disposition(db, &[Holder::User(alice_id)]).await;
+    grant(db, &Holder::User(alice_id), "alert", "read", Effect::Allow).await;
+
+    // A per-alert sqlx::Error::Database(_) (check constraint on one alert's root update) fails
+    // only that alert; subsequent alerts in the same batch still execute and commit.
+    let broken = alert(db).await;
+    let healthy = alert(db).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "ALTER TABLE analysis.roots
+             ADD CONSTRAINT reject_broken_alert CHECK (id <> '{broken}' OR disposition IS NULL) NOT VALID"
+    )))
+    .execute(db.pool())
+    .await
+    .expect("adds per-alert constraint");
+
+    let svc = service(db);
+    let outcomes = svc
+        .bulk_disposition(
+            &alice,
+            &[
+                DispositionTarget::from(broken),
+                DispositionTarget::from(healthy),
+            ],
+            "FALSE_POSITIVE",
+            &BTreeMap::new(),
+            Some("comment"),
+        )
+        .await
+        .expect("runs batch");
+    assert_eq!(outcomes.len(), 2);
+    assert!(
+        matches!(
+            outcomes[0].result,
+            Err(ServiceError::Orchestrator(OrchestratorError::Db(
+                ace_core::db::DbError::Sqlx(sqlx::Error::Database(_))
+            )))
+        ),
+        "{:?}",
+        outcomes[0].result
+    );
+    assert!(outcomes[1].result.is_ok(), "{:?}", outcomes[1].result);
+    assert_eq!(row(db, broken).await.disposition, None);
+    assert_eq!(
+        row(db, healthy).await.disposition.as_deref(),
+        Some("FALSE_POSITIVE")
+    );
+
+    // A pool/connection failure mid-batch stops opening further transactions and returns
+    // ServiceError::Unavailable for the unattempted alerts while preserving committed outcomes.
+    let first = alert(db).await;
+    let second = alert(db).await;
+    let third = alert(db).await;
+    let fourth = alert(db).await;
+    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+        .bind(first)
+        .execute(db.pool())
+        .await
+        .expect("marks alerted");
+    let first_ver = ace_service::disposition_version(first, None, None);
+
+    let dedicated = ace_core::db::Db::connect(test_db.config())
+        .await
+        .expect("connects dedicated pool");
+    let dedicated_svc = service(&dedicated);
+    let close_pool = dedicated.pool().clone();
+    let close_task = std::sync::Mutex::new(None);
+    let close_on_first = |_: &ace_service::alert_preview::AlertPreview, _| {
+        let pool = close_pool.clone();
+        // `PgPool::close` marks the pool closed as soon as the close future is created, while
+        // awaiting `first`'s active transaction connection to return on commit, so `second` hits
+        // `PoolClosed`.
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let handle = tokio::spawn(async move {
+            let fut = pool.close();
+            tx.send(pool.is_closed()).expect("sends pool closed status");
+            fut.await;
+        });
+        let is_closed = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("pool close starts");
+        assert!(is_closed, "pool closes before returning from preview check");
+        *close_task.lock().expect("lock") = Some(handle);
+        Ok(true)
+    };
+    let outcomes = dedicated_svc
+        .bulk_disposition(
+            &alice,
+            &[
+                DispositionTarget::reviewed(first, &first_ver).with_preview_check(&close_on_first),
+                DispositionTarget::from(second),
+                DispositionTarget::from(third),
+                DispositionTarget::from(fourth),
+            ],
+            "FALSE_POSITIVE",
+            &BTreeMap::new(),
+            None,
+        )
+        .await
+        .expect("returns partial outcomes");
+
+    let close_handle = close_task.lock().expect("lock").take();
+    if let Some(handle) = close_handle {
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle)
+            .await
+            .expect("pool close finishes")
+            .expect("pool close task did not panic");
+    }
+
+    assert_eq!(outcomes.len(), 4);
+    assert_eq!(outcomes[0].alert, first);
+    assert!(outcomes[0].result.is_ok(), "{:?}", outcomes[0].result);
+
+    assert_eq!(outcomes[1].alert, second);
+    assert!(
+        matches!(
+            outcomes[1].result,
+            Err(ServiceError::Orchestrator(OrchestratorError::Db(
+                ace_core::db::DbError::Sqlx(sqlx::Error::PoolClosed)
+            )))
+        ),
+        "expected PoolClosed on second alert, got {:?}",
+        outcomes[1].result
+    );
+
+    for (idx, expected) in [(2, third), (3, fourth)] {
+        assert_eq!(outcomes[idx].alert, expected);
+        assert!(
+            matches!(outcomes[idx].result, Err(ServiceError::Unavailable(_))),
+            "expected Unavailable for unattempted alert {expected}, got {:?}",
+            outcomes[idx].result
+        );
+    }
+
+    assert_eq!(
+        row(db, first).await.disposition.as_deref(),
+        Some("FALSE_POSITIVE")
+    );
+    for unattempted in [second, third, fourth] {
+        assert_eq!(row(db, unattempted).await.disposition, None);
+    }
+}
