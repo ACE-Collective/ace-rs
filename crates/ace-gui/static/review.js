@@ -128,7 +128,7 @@
     const form = document.getElementById("disposition-review");
     const result = document.querySelector(".bulk-result");
     const storageKey = "ace-review";
-    let pending, navigation, batch, timer;
+    let pending, returning, navigation, batch, timer;
 
     function flush() {
         if (!batch) return;
@@ -196,7 +196,7 @@
     }
 
     function enter() {
-        navigation = null;
+        navigation = returning = null;
         let transfer;
         try {
             const value = sessionStorage.getItem(storageKey);
@@ -218,6 +218,9 @@
             pending = {id: target(), screen, transfer};
         } else if (transfer?.switchTo) {
             pending = {id: transfer.alert, screen: "queue", transfer};
+        } else if (workspace === "triage" && inline && transfer?.screen === "investigation") {
+            // Queue restores the cursor after this script runs. Wait for its evidence.
+            returning = transfer;
         }
         // A hidden tab may not get an animation frame until it regains focus.
         review.focus(focused());
@@ -255,12 +258,14 @@
         switch (event.detail) {
             case "request":
                 pending = null;
+                if (returning?.alert !== id) returning = null;
                 if (review.current?.alert !== id) review.abandon();
                 review.wait();
                 requested = now();
                 break;
             case "ready":
-                pending = {id, screen: "preview", requested};
+                pending = {id, screen: "preview", requested, transfer: returning};
+                returning = null;
                 requestAnimationFrame(visible);
                 break;
             case "error":
@@ -364,7 +369,9 @@
         if (!link || dialog?.contains(link) || link.target || link.hasAttribute("download") || link.hasAttribute("data-preview") ||
             link.origin !== location.origin || (link.pathname === location.pathname && link.search === location.search)) return;
         const id = investigation(link.pathname);
-        if (id && id === review.current?.alert && !form?.contains(link)) {
+        const queue = workspace === "triage" && alert && review.current?.alert === alert &&
+            link.matches("#bench-tabs > a") && link.pathname === "/";
+        if (queue || (id && id === review.current?.alert && !form?.contains(link))) {
             navigation = {path: link.pathname};
             review.wait();
         } else if (review.current) {

@@ -1901,18 +1901,22 @@ async fn triage_browser() {
     let decisions: Vec<(uuid::Uuid, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT r.id, r.disposition, c.comment FROM analysis.roots r
          LEFT JOIN analysis.alert_comments c ON c.root_id=r.id
-         WHERE r.disposition IS NOT NULL OR c.id IS NOT NULL",
+         WHERE r.disposition IS NOT NULL OR c.id IS NOT NULL ORDER BY r.alerted_at DESC",
     )
     .fetch_all(db)
     .await
     .unwrap();
     assert_eq!(
         decisions,
-        [(
-            ids[1],
-            Some("FALSE_POSITIVE".into()),
-            Some("Shortcut".into())
-        )]
+        [
+            (ids[0], Some("FALSE_POSITIVE".into()), None),
+            (
+                ids[1],
+                Some("FALSE_POSITIVE".into()),
+                Some("Shortcut".into())
+            ),
+            (ids[2], Some("FALSE_POSITIVE".into()), None),
+        ]
     );
     use sqlx::Row;
     let report = crate::workspace_metrics::baseline(&stack).await;
@@ -1920,7 +1924,12 @@ async fn triage_browser() {
         .iter()
         .find(|row| row.get::<&str, _>("cohort") == "triage reading pane")
         .expect("report counts the confirmed preview");
-    assert_eq!(pane.get::<i64, _>("reviews"), 1);
+    assert_eq!(pane.get::<i64, _>("reviews"), 2);
+    let investigated = report
+        .iter()
+        .find(|row| row.get::<&str, _>("cohort") == "triage investigation")
+        .expect("returning to the queue keeps the investigation");
+    assert_eq!(investigated.get::<i64, _>("reviews"), 1);
     assert_eq!(pane.get::<i64, _>("with_comment"), 1);
     assert_eq!(pane.get::<i64, _>("version"), 1);
 }
@@ -2201,7 +2210,16 @@ async fn related_evidence_only_links_values_shared_with_this_alert() {
 
 #[tokio::test]
 async fn workbench_reopens_the_queue_after_a_result_disappears() {
-    let (stack, alice, session) = signed_in(workbench()).await;
+    check_missing_result("workbench").await;
+}
+
+#[tokio::test]
+async fn triage_reopens_the_queue_after_a_result_disappears() {
+    check_missing_result("triage").await;
+}
+
+async fn check_missing_result(workspace: &str) {
+    let (stack, alice, session) = signed_in(trial(workspace)).await;
     join_group(&stack, &alice, "Testers").await;
     let id = list_alert(&stack, "Mail", "2026-01-12T10:35:00Z", None).await;
     let observable: i64 = sqlx::query_scalar(
@@ -2215,10 +2233,10 @@ async fn workbench_reopens_the_queue_after_a_result_disappears() {
     let branch = get(
         &stack,
         &session,
-        &format!("/alerts/{id}/observables/{observable}?workspace=workbench"),
+        &format!("/alerts/{id}/observables/{observable}?workspace={workspace}"),
     )
     .await;
-    let queue = r#"href="/?workspace=workbench">Queue</a>"#;
+    let queue = &format!(r#"href="/?workspace={workspace}">Queue</a>"#);
     contains_all(&branch, &["bench-tabs", queue, "example.com"]);
     for (alert, suffix) in [
         (id, String::new()),
@@ -2227,7 +2245,7 @@ async fn workbench_reopens_the_queue_after_a_result_disappears() {
     ] {
         let response = stack
             .get(&format!(
-                "/alerts/{alert}/results/42?workspace=workbench{suffix}"
+                "/alerts/{alert}/results/42?workspace={workspace}{suffix}"
             ))
             .header("cookie", cookie(&session))
             .send()
@@ -2244,6 +2262,43 @@ async fn workbench_reopens_the_queue_after_a_result_disappears() {
             ],
         );
     }
+}
+
+#[tokio::test]
+async fn triage_keeps_the_observable_on_inspector_links() {
+    let (stack, _, _, ids, observable) = mail_queue(trial("triage")).await;
+    let session = session_of(&stack, "alice").await;
+    let branch = get(
+        &stack,
+        &session,
+        &format!(
+            "/alerts/{}/observables/{observable}?workspace=triage",
+            ids[2]
+        ),
+    )
+    .await;
+    let lookup = |html: &str| {
+        let (_, result) = html
+            .split_once(r#"data-module="lookup""#)
+            .expect("lookup in tree");
+        attribute(result, "href").expect("link to result")
+    };
+    let link = lookup(&branch);
+    assert!(link.ends_with(&format!("?observable={observable}")));
+    let open =
+        async |href: String| get(&stack, &session, &format!("{href}&workspace=triage")).await;
+    let page = open(link.clone()).await;
+    let inspector = lookup(&page);
+    assert_eq!(inspector, link);
+    let reopened = open(inspector).await;
+    contains_all(
+        &reopened,
+        &[
+            "failure-message",
+            "Domain lookup failed",
+            "billing.example.com",
+        ],
+    );
 }
 
 #[tokio::test]

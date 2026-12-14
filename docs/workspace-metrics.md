@@ -247,7 +247,8 @@ Blocking storage can split one review across pages. No handoff adds anything to 
    `triage reading pane` count by the sum of that count and `triage investigation`.
    Report both counts. If the sum is zero there is no estimate. These are completed
    single-alert reviews that began with a visible preview. A recorded investigation
-   includes a result or observable opened from that preview. The comparison excludes
+   includes a result or observable opened from that preview, even when the analyst
+   returns via Queue to confirm the same alert. The comparison excludes retries,
    corrections, errors, mixed workspaces, bulk actions and incomplete measurements.
    A lost browser session or a decision outside the window can split a review.
 5. To end the trial, remove both entries and restart the web processes. The stable

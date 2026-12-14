@@ -135,16 +135,75 @@ wait("result", 'document.querySelector(".failure-message")?.innerText.includes("
 assert read('document.body.dataset.renderer') == "triage"
 assert read('document.querySelector("#alert-tree .result a[aria-current]")?.pathname === location.pathname')
 visual.capture(page, "triage-result")
+result = read("location.pathname + location.search")
 page.call("Emulation.setDeviceMetricsOverride", width=1440, height=620, deviceScaleFactor=1, mobile=False)
 tab_to("#bench-tabs > a")
 key("Enter")
 wait("original queue", f'location.href === "{queue}" && document.readyState === "complete"')
 ready(2)
 wait("queue scroll position", f'document.querySelector("#alert-page").scrollTop === {top}')
+key("f")
+tab_to("#disposition-review [name=confirm]")
+key(" ")
+ready(3)
 visual.viewport(page, 1050)
 wait("collapsed sidebar", '!document.querySelector("#triage-views").open')
 assert read('document.querySelector("#alert-page").getBoundingClientRect().right <= document.querySelector("#alert-preview").getBoundingClientRect().left')
-for _ in range(4):
+for _ in range(3):
     key("j")
 ready(6)
 visual.narrow(page, "triage")
+
+# Remove the restored row before the queue scripts run, as if the alert left the view.
+key("Enter")
+wait("second investigation", '!!document.querySelector("#alert-tree") && document.readyState === "complete"')
+page.call("Page.addScriptToEvaluateOnNewDocument", source=f"""
+document.addEventListener("readystatechange", () => {{
+    if (document.readyState === "interactive") document.getElementById("alert-row-{ids[6]}")?.remove();
+}});
+""")
+tab_to("#bench-tabs > a")
+key("Enter")
+wait("missing row", 'document.querySelector("#bench-warning")?.textContent.includes("left the queue")')
+key("j")
+ready(0)
+key("f")
+tab_to("#disposition-review [name=confirm]")
+key(" ")
+wait("next preview", 'document.querySelector("#preview-content h2 a") && !document.querySelector("#cursor fieldset").disabled && !document.querySelector("#disposition-dialog").open')
+
+# Add preceding rows before the deferred scripts select the result.
+page.call("Page.addScriptToEvaluateOnNewDocument", source="""
+document.addEventListener("readystatechange", () => {
+    if (document.readyState !== "interactive") return;
+    const tree = document.querySelector(".result-page #alert-tree > ul");
+    if (!tree) return;
+    for (let i = 0; i < 100; i++) {
+        const row = document.createElement("li");
+        row.className = "observable";
+        row.textContent = "fqdn: test-" + i + ".example.org";
+        tree.prepend(row);
+    }
+});
+""")
+
+
+def visible(selector):
+    return read(f'''(() => {{
+        const el = document.querySelector("{selector}");
+        const box = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    }})()''')
+
+
+for width, font in [(1440, 16), (390, 24)]:
+    visual.viewport(page, width)
+    page.call("Page.setFontSizes", fontSizes={"standard": font})
+    page.open(result)
+    assert read('document.querySelectorAll("#alert-tree .observable").length') > 100
+    if width == 1440:
+        assert visible("#alert-tree a[aria-current]")
+    assert visible(".result-page h3") and visible(".failure-message")
+    visual.capture(page, f"triage-deep-{width}")
+    tab_to("#alert-tree a[aria-current]")
+    tab_to("#bench-tabs > a")

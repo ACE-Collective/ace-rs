@@ -531,12 +531,13 @@ pub fn tree_view_drawn_with(
         tree.observables.iter().map(|o| (o.id, o)).collect();
     let mut added_by: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut added: HashSet<i64> = HashSet::new();
+    let mut seen = HashSet::new();
     for addition in &tree.additions {
-        let list = added_by.entry(addition.result).or_default();
-        if !list.contains(&addition.observable) {
-            list.push(addition.observable);
+        let child = addition.observable;
+        if by_id.get(&child).is_some_and(|o| !o.ignored) && seen.insert((addition.result, child)) {
+            added_by.entry(addition.result).or_default().push(child);
+            added.insert(child);
         }
-        added.insert(addition.observable);
     }
     let mut comments_of: HashMap<(&str, &str), Vec<CommentView>> = HashMap::new();
     for comment in comments {
@@ -738,7 +739,7 @@ fn walk<'a>(
                     .into_iter()
                     .flatten()
                     .copied()
-                    .filter(|id| by_id.get(id).is_some_and(|o| !o.ignored) && kept_observable(*id))
+                    .filter(|id| kept_observable(*id))
                     .collect();
                 if children.is_empty() {
                     lines.push(TreeLine::EndItem);

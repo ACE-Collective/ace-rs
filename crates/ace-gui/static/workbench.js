@@ -23,7 +23,13 @@
         for (const link of document.querySelectorAll(".result-page .tree a.summary")) {
             if (link.pathname === location.pathname) {
                 link.setAttribute("aria-current", "page");
-                link.scrollIntoView({block: "nearest"});
+                const details = document.querySelector(".result-page .overview + .section");
+                if (details && details.getBoundingClientRect().top > link.getBoundingClientRect().bottom) {
+                    details.scrollIntoView();
+                } else {
+                    link.scrollIntoView({block: "nearest"});
+                }
+                break;
             }
         }
         const related = document.getElementById("related");

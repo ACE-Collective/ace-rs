@@ -1795,8 +1795,17 @@ async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
     })
     .await;
     let session = writer(&stack).await;
-    for screen in ["queue", "investigation"] {
-        let alert = list_alert(&stack, screen, "2026-01-12T10:35:00Z", None).await;
+    for (screen, case) in [
+        ("queue", "clean"),
+        ("investigation", "clean"),
+        ("queue", "lost request"),
+        ("investigation", "lost request"),
+        ("investigation", "direct"),
+        ("queue", "correction"),
+        ("queue", "server error"),
+    ] {
+        let previous = (case == "correction").then_some("IGNORE");
+        let alert = list_alert(&stack, case, "2026-01-12T10:35:00Z", previous).await;
         let id = Uuid::new_v4();
         let form = [
             ("alert", alert.to_string()),
@@ -1819,10 +1828,24 @@ async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
             .unwrap();
         let mut confirm = confirmation(&review);
         confirm.push(("review_id".into(), id.to_string()));
-        for (seq, view, kind, phase) in [
-            (1, "preview", "exposure", "start"),
-            (2, screen, "review", "submit"),
-        ] {
+        let first = if case == "direct" { screen } else { "preview" };
+        let mut events = vec![(first, "exposure", "start")];
+        if case == "lost request" {
+            events.push((screen, "review", "submit"));
+        }
+        // Only the retry's submit reached the metrics endpoint. The server
+        // still recorded the first request's failure.
+        if case == "server error" {
+            let mut stale = confirm.clone();
+            stale.iter_mut().find(|(k, _)| k == "review").unwrap().1 = format!("{alert}:missing");
+            assert_eq!(
+                stack.disposition_post(&session, &stale).await.status(),
+                StatusCode::CONFLICT
+            );
+        }
+        events.push((screen, "review", "submit"));
+        for (index, (view, kind, phase)) in events.into_iter().enumerate() {
+            let seq = index + 1;
             let body = json!({
                 "version": 1, "workspace_version": 1, "screen": view, "review_id": id, "alert": alert,
                 "events": [{"id": Uuid::new_v4(), "kind": kind, "timing": {
@@ -1849,6 +1872,7 @@ async fn triage_counts_measured_decisions_by_where_the_analyst_finished() {
     assert_eq!(
         counts,
         [
+            ("mixed or trial".to_string(), 5),
             ("triage investigation".to_string(), 1),
             ("triage reading pane".to_string(), 1)
         ]

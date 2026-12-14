@@ -31,6 +31,7 @@ WITH events AS (
            bool_or(success AND outcome = 'false_positive') AS fp,
            bool_or(phase = 'abandon') AS abandoned,
            count(*) FILTER (WHERE phase = 'start') AS starts,
+           count(*) FILTER (WHERE phase = 'submit') AS submits,
            max(seq) FILTER (WHERE phase = 'submit') AS submitted,
            max(seq) AS last_seq, count(seq) AS observed,
            coalesce(max(seq) - count(DISTINCT seq), 0) AS gaps,
@@ -48,7 +49,7 @@ WITH events AS (
         WHEN affected <> 1 OR starts <> 1 OR gaps > 0 OR last_seq <> observed
             OR submitted IS DISTINCT FROM last_seq OR abandoned OR first_ms IS NULL THEN 'unmeasured'
         WHEN triage AND versions = 1 AND alerts = 1 AND targets = 1 AND read_preview
-            AND errors = 0 AND NOT corrected THEN
+            AND submits = 1 AND errors = 0 AND NOT corrected THEN
             CASE WHEN investigated THEN 'triage investigation'
                  WHEN finished_in_queue THEN 'triage reading pane'
                  ELSE 'unmeasured' END

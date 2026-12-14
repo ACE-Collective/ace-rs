@@ -177,7 +177,7 @@ kbd { font-size: .6875rem; }
   }
   .alert-header, .result-page > h1, .result-page > p { grid-column: 1 / -1; }
   .alert:has(.triage-evidence) .overview, .result-page .overview { grid-column: 1; grid-row: 2; }
-  .result-page .overview { grid-row: 3; }
+  .result-page .overview { grid-row: 3; max-height: 65dvh; }
   .triage-evidence, .result-page > .section { min-width: 0; grid-column: 2; border-left: 1px solid var(--rule); }
 }
 @media (min-width: 75rem) {
