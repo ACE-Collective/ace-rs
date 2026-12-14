@@ -137,6 +137,7 @@ pub mod list;
 pub mod monitoring;
 mod places;
 pub mod preferences;
+mod recognition;
 pub mod remediation;
 pub mod saved_filters;
 pub mod search;

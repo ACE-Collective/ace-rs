@@ -7,6 +7,9 @@
   <div><dt>Remediation</dt><dd>{% if state == "none" %}No coverage status available{% else %}<a href="/alerts/{{ alert.id }}#remediation">{{ state.replace("_", " ") }}</a>{% endif %}</dd></div>
   {% endif %}
 </dl>
+{% if let Some(comparison) = comparison %}
+{% include "recognition.html" %}
+{% else %}
 <h3>What fired</h3>
 {% if alert.detections.is_empty() %}
 <p class="muted">No detection recorded.</p>
@@ -16,6 +19,7 @@
   <li><a href="/alerts/{{ alert.id }}#d{{ detection.id }}">{{ detection.description }}</a> on {% if let Some(value) = detection.on %}{{ value }}{% else %}the alert{% endif %}</li>
   {% endfor %}
 </ul>
+{% endif %}
 {% endif %}
 <h3>Key observables</h3>
 {% if alert.observables.is_empty() %}

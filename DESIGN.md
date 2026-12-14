@@ -235,17 +235,17 @@ no permissions on alert data.
 
 ##### Running a trial
 
-Only Classic ships today. This example assumes a build with a registered `compact` renderer
-and an existing group named `Testers`. The defaults are `default: classic`, `enabled: [classic]`
+Classic is the default. Workbench and Recognition are opt-in trials. This example assumes
+an existing group named `Testers`. The defaults are `default: classic`, `enabled: [classic]`
 and an empty `trials` map. Classic stays stable even if omitted or given a different stage.
 
 ```yaml
 gui:
   workspaces:
     default: classic
-    enabled: [classic, compact]
+    enabled: [classic, recognition]
     trials:
-      compact:
+      recognition:
         stage: experimental
         groups: [Testers]
 ```

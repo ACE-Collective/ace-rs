@@ -205,6 +205,37 @@ Blocking storage can split one review across pages. No handoff adds anything to 
    trial, remove the Workbench entries from `enabled` and `trials`, then restart
    the web processes. A saved Workbench choice falls back to Classic.
 
+## Try Recognition
+
+1. Record the [Classic baseline](#collect-a-classic-baseline-before-enabling-a-trial)
+   and create a trial group. Add `recognition` under `gui.workspaces` in the overlay.
+   Preserve existing entries, replace `Testers` with the group name and restart the web
+   processes. Recognition is off by default.
+
+   ```yaml
+   workspaces:
+     enabled: [recognition]
+     trials:
+       recognition: {stage: experimental, groups: [Testers]}
+   ```
+
+2. Choose Workspace > Recognition. Each group compares the same rule, definition
+   version and anchor fields over the 30 days before the alert fired. A common
+   observable or a similar alert alone cannot establish a match. Check the current
+   detections and warnings above the comparison before using a prior decision.
+   The Matches and Changes views can overlap. Missing history includes incomplete
+   indexing, unavailable reads, insufficient evidence and a complete period with
+   no prior activity. These views narrow only the current page.
+3. Press `j` or `k` to move, `Enter` to investigate or `f` to open a false-positive
+   review. Recognition handles one alert at a time. If evidence changes, cancel
+   the pending confirmation and review the update. Only confirmation saves a decision.
+4. With metrics enabled, a preview `exposure` can carry a `history` value of
+   `complete`, `incomplete` or `unavailable`. The server records it as
+   `history_complete`, `history_incomplete` or `history_unavailable` in `outcome`.
+   This records what the browser displayed, without any comparison values or comments.
+5. To end the trial, remove `recognition` from `enabled` and `trials`, restart
+   the web processes and check that saved links open in the stable workspace.
+
 ## Workspace Analytics
 
 Open Administration > Workspace Analytics with both `admin:read` and `monitoring:read`.

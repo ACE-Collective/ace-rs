@@ -1921,3 +1921,369 @@ async fn workbench_browser() {
         ("FALSE_POSITIVE".into(), vec!["Check first".into()], 1)
     );
 }
+
+pub(crate) fn recognition() -> Workspaces {
+    let overlay = ace_sdk::Overlay::from_yaml(
+        "gui:
+  workspaces:
+    enabled: [recognition]
+    trials:
+      recognition: {stage: experimental, groups: [Testers]}",
+    )
+    .unwrap();
+    Workspace::configured(&overlay.gui.workspaces, ace_gui::workspace::REGISTERED)
+}
+
+async fn upload(stack: &Stack, day: u8, destination: &str, hour: u8) -> uuid::Uuid {
+    let id = list_alert(
+        stack,
+        "Scheduled upload",
+        &format!("2026-07-{day:02}T15:00:00Z"),
+        None,
+    )
+    .await;
+    let origin = serde_json::json!({"details":{
+        "hunt_metadata":{"uuid":"scheduled-upload"},
+        "events":[{"host":"worker.example.org","account":"Uploader","process":"upload --batch",
+                   "destination":destination,"event_time":format!("2026-07-{day:02}T{hour:02}:00:00Z")}]
+    }});
+    sqlx::query("UPDATE analysis.roots SET origin=$2, pass=1, completed_pass=1 WHERE id=$1")
+        .bind(id)
+        .bind(origin)
+        .execute(stack.test_db.db().pool())
+        .await
+        .unwrap();
+    id
+}
+
+async fn index_uploads(stack: &Stack) {
+    stack
+        .service
+        .index_activity(&ace_service::search::indexer_actor())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn recognition_rows_keep_matches_and_changes_separate_for_trial_members() {
+    let (stack, alice, session) = signed_in(recognition()).await;
+    let prior = upload(&stack, 1, "store.example.org", 13).await;
+    upload(&stack, 2, "old.example.org", 13).await;
+    let current = upload(&stack, 3, "store.example.org", 13).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    stack
+        .service
+        .disposition(
+            &alice,
+            prior,
+            "FALSE_POSITIVE",
+            None,
+            Some("Scheduled <copy>"),
+        )
+        .await
+        .unwrap();
+    index_uploads(&stack).await;
+    let denied = get(&stack, &session, "/?workspace=recognition").await;
+    assert_eq!(
+        attribute(&denied, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    assert!(!denied.contains("scheduled-upload"));
+    join_group(&stack, &alice, "Testers").await;
+    let page = get(&stack, &session, "/?workspace=recognition").await;
+    assert_eq!(
+        attribute(&page, "data-renderer").as_deref(),
+        Some("recognition")
+    );
+    let fragment = get(&stack, &session, "/alerts/list?workspace=recognition").await;
+    assert!(page.contains(&fragment));
+    let row = fragment
+        .split(&format!("alert-row-{current}"))
+        .nth(1)
+        .unwrap()
+        .split("</tr>")
+        .next()
+        .unwrap();
+    contains_all(
+        row,
+        &[
+            "scheduled-upload",
+            "1 exact",
+            "1 FP",
+            "1 different",
+            "destination",
+            "old.example.org",
+            "store.example.org",
+            "ago",
+        ],
+    );
+    assert!(!fragment.contains("Scheduled &#60;copy"));
+}
+
+#[tokio::test]
+async fn recognition_preview_shows_changed_values_and_authorized_reasons_after_warnings() {
+    let (stack, alice, session) = signed_in(recognition()).await;
+    join_group(&stack, &alice, "Testers").await;
+    let prior = upload(&stack, 1, "store.example.org", 13).await;
+    let other = upload(&stack, 2, "new.example.org", 22).await;
+    let current = upload(&stack, 3, "new.example.org", 22).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    stack
+        .service
+        .disposition(
+            &alice,
+            prior,
+            "FALSE_POSITIVE",
+            None,
+            Some("Scheduled <copy>"),
+        )
+        .await
+        .unwrap();
+    stack
+        .service
+        .disposition(&alice, other, "DELIVERY", None, None)
+        .await
+        .unwrap();
+    index_uploads(&stack).await;
+    let path = format!("/alerts/{current}/preview?workspace=recognition");
+    let html = get(&stack, &session, &path).await;
+    contains_all(
+        &html,
+        &[
+            "Mixed prior decisions",
+            "30 days",
+            "2026-06-03",
+            "2026-07-03",
+            "1 exact",
+            "1 different",
+            "1 TP",
+            "alice",
+            "Scheduled &#60;copy&#62;",
+            "In window",
+            "Outside window",
+            "store.example.org",
+            "new.example.org",
+            "worker.example.org",
+            "version 1",
+            &format!("/alerts/{prior}"),
+            &format!("/alerts/{other}"),
+        ],
+    );
+    assert!(
+        html.find("Mixed prior decisions").unwrap() < html.find("Scheduled &#60;copy").unwrap()
+    );
+    assert!(html.find("destination").unwrap() < html.find("account").unwrap());
+    let basic = get(&stack, &session, &format!("/alerts/{current}/preview")).await;
+    assert!(!basic.contains("Scheduled &#60;copy"));
+}
+
+async fn conflicting_check(stack: &Stack, alert: uuid::Uuid) {
+    sqlx::query(
+        "WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
+                VALUES ($1,'fqdn','store.example.org') RETURNING id)
+                INSERT INTO analysis.detections(root_id,observable_id,description)
+                SELECT $1,id,'Destination on block list' FROM o",
+    )
+    .bind(alert)
+    .execute(stack.test_db.db().pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn recognition_rechecks_evidence_even_before_the_next_poll() {
+    let (stack, alice, session) = signed_in(recognition()).await;
+    join_group(&stack, &alice, "Testers").await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let id = upload(&stack, 1, "store.example.org", 13).await;
+    index_uploads(&stack).await;
+    let path = format!("/alerts/{id}/preview?workspace=recognition");
+    let before = get(&stack, &session, &path).await;
+    let mut form = vec![
+        ("workspace", "recognition".to_owned()),
+        ("alert", id.to_string()),
+        ("review", format!("{id}::")),
+        ("disposition", "FALSE_POSITIVE".to_owned()),
+        ("confirm", "FALSE_POSITIVE".to_owned()),
+        ("comment", "Wait for checks".to_owned()),
+    ];
+    assert_eq!(
+        stack.disposition_post(&session, &form).await.status(),
+        StatusCode::CONFLICT
+    );
+    form.push(("evidence", attribute(&before, "data-evidence").unwrap()));
+    conflicting_check(&stack, id).await;
+    let result = stack.disposition_post(&session, &form).await;
+    assert_eq!(result.status(), StatusCode::CONFLICT);
+    assert!(result.text().await.unwrap().contains("Evidence changed"));
+    assert!(
+        stack
+            .service
+            .alert(&alice, id)
+            .await
+            .unwrap()
+            .summary
+            .disposition
+            .is_none()
+    );
+    assert_eq!(
+        sqlx_count(
+            &stack.test_db,
+            "SELECT count(*) FROM analysis.alert_comments"
+        )
+        .await,
+        0
+    );
+}
+
+/// Use the Chromium command in workspace_browser.py with port 9419 and filter recognition_browser.
+#[tokio::test]
+#[ignore = "requires pinned Chromium on the dev container's loopback"]
+async fn recognition_browser() {
+    let stack = stack_from(|service| {
+        Gui::new(
+            service.with_workspace_metrics(ace_sdk::overlay::WorkspaceMetrics {
+                enabled: true,
+                ..Default::default()
+            }),
+            Transport::Plain,
+        )
+        .with_workspace(recognition())
+    })
+    .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    join_group(&stack, &alice, "Testers").await;
+    let first = upload(&stack, 1, "store.example.org", 13).await;
+    stack
+        .service
+        .disposition(
+            &alice,
+            first,
+            "FALSE_POSITIVE",
+            None,
+            Some("Approved daily backup"),
+        )
+        .await
+        .unwrap();
+    let repeat = upload(&stack, 2, "store.example.org", 13).await;
+    let changed = upload(&stack, 3, "new.example.org", 13).await;
+    stack
+        .service
+        .disposition(&alice, changed, "DELIVERY", None, None)
+        .await
+        .unwrap();
+    let outside = upload(&stack, 4, "store.example.org", 22).await;
+    let db = stack.test_db.db();
+    sqlx::query("UPDATE analysis.roots SET pass=2 WHERE id=$1")
+        .bind(outside)
+        .execute(db.pool())
+        .await
+        .unwrap();
+    sqlx::query("WITH o AS (INSERT INTO analysis.observables(root_id,type,value)
+                VALUES ($1,'fqdn','store.example.org') RETURNING id)
+                INSERT INTO analysis.results(root_id,observable_id,module,analysis_type,schema_version,details,error)
+                SELECT $1,id,'lookup','lookup_analysis',1,'{}','Domain lookup failed' FROM o")
+        .bind(outside).execute(db.pool()).await.unwrap();
+    index_uploads(&stack).await;
+    let run = |phase: &'static str| {
+        let url = stack.url.clone();
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new("timeout")
+                .args([
+                    "90",
+                    "python3",
+                    "tests/recognition_browser.py",
+                    &url,
+                    PASSWORD,
+                    phase,
+                ])
+                .status()
+        })
+    };
+    let mut browser = run("review");
+    // Only insert the contradictory result once the analyst opens the dialog.
+    let pending = async {
+        loop {
+            if sqlx_count(
+                &stack.test_db,
+                "SELECT count(*) FROM workspace_metrics.events WHERE kind='selection'",
+            )
+            .await
+                > 0
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        status = &mut browser => panic!("browser exited before review: {status:?}"),
+        () = pending => {}
+    }
+    assert!(
+        stack
+            .service
+            .alert(&alice, repeat)
+            .await
+            .unwrap()
+            .summary
+            .disposition
+            .is_none()
+    );
+    conflicting_check(&stack, repeat).await;
+    assert!(browser.await.unwrap().unwrap().success());
+    let saved: (String,String) = sqlx::query_as("SELECT disposition,comment FROM analysis.roots JOIN analysis.alert_comments ON root_id=roots.id WHERE roots.id=$1")
+        .bind(repeat).fetch_one(db.pool()).await.unwrap();
+    assert_eq!(
+        saved,
+        ("FALSE_POSITIVE".into(), "Checked the exception".into())
+    );
+    let mut lock = db.begin().await.unwrap();
+    sqlx::raw_sql("LOCK TABLE analysis.activity IN ACCESS EXCLUSIVE MODE")
+        .execute(lock.conn())
+        .await
+        .unwrap();
+    assert!(run("unavailable").await.unwrap().unwrap().success());
+    lock.rollback().await.unwrap();
+    for status in ["history_complete", "history_unavailable"] {
+        let n:i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_metrics.events WHERE workspace='recognition' AND screen='preview' AND kind='exposure' AND outcome=$1").bind(status).fetch_one(db.pool()).await.unwrap();
+        assert!(n > 0, "no preview exposure for {status}");
+    }
+}
+
+#[tokio::test]
+async fn recognition_reads_current_detections_with_the_whole_page() {
+    let (stack, alice, session) = signed_in(recognition()).await;
+    join_group(&stack, &alice, "Testers").await;
+    let first = upload(&stack, 1, "store.example.org", 13).await;
+    for _ in 1..200 {
+        upload(&stack, 2, "store.example.org", 13).await;
+    }
+    for _ in 0..7 {
+        index_uploads(&stack).await;
+    }
+    conflicting_check(&stack, first).await;
+    for size in [1, 50, 200] {
+        let logs = ace_testkit::LogCapture::this_thread();
+        let list = get(
+            &stack,
+            &session,
+            &format!("/alerts/list?workspace=recognition&sort=alert_date&dir=asc&size={size}"),
+        )
+        .await;
+        assert_eq!(list.matches("data-preview=").count(), size);
+        assert_eq!(list.matches("1 exact").count(), size - 1);
+        let row = list
+            .split(&format!("alert-row-{first}"))
+            .nth(1)
+            .unwrap()
+            .split("</tr>")
+            .next()
+            .unwrap();
+        assert!(row.contains("Destination on block list"), "{row}");
+        assert!(attribute(row, "data-views").unwrap().contains("warnings"));
+        assert_eq!(logs.text().matches("analysis.activity_backfill").count(), 1);
+    }
+}

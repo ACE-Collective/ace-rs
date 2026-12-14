@@ -11,7 +11,8 @@
     const status = document.getElementById("bench-status");
     const warning = document.getElementById("bench-warning");
     const dialog = document.getElementById("disposition-dialog");
-    const boxes = () => Array.from(queue.querySelectorAll("input[name=alert]"));
+    const view = document.getElementById("activity-view");
+    const boxes = () => Array.from(queue.querySelectorAll("tr:not([hidden]) input[name=alert]"));
     const row = id => document.getElementById("alert-row-" + id);
     const link = id => row(id)?.querySelector("[data-preview]");
     const review = document.getElementById("disposition-review");
@@ -29,9 +30,44 @@
     let busy = false;
     let ready = false;
 
+    function filterRows(pinned) {
+        if (!view) return;
+        for (const tr of queue.querySelectorAll("[data-views]")) {
+            tr.hidden = tr !== pinned && !!view.value && !tr.dataset.views.split(" ").includes(view.value);
+        }
+        document.getElementById("activity-count").textContent =
+            boxes().length + " shown on this page";
+    }
+    let previousView = "";
+    view?.addEventListener("change", () => {
+        const selected = row(alert.value);
+        if (selected && (!view.value || selected.dataset.views.split(" ").includes(view.value))) {
+            previousView = view.value;
+            filterRows();
+            return;
+        }
+        if (busy || (draft.value && !window.confirm("Discard the draft for " + alert.dataset.title + "?"))) {
+            view.value = previousView;
+            return;
+        }
+        previousView = view.value;
+        link(alert.value)?.removeAttribute("aria-current");
+        if (alert.value) preview.dispatchEvent(new CustomEvent("ace-preview", {detail: "close"}));
+        delete preview.dataset.alert;
+        alert.value = "";
+        draft.value = "";
+        cursor.hidden = true;
+        warning.textContent = "";
+        status.replaceChildren();
+        document.getElementById("preview-content").textContent = "Select an alert to preview it.";
+        document.getElementById("preview-retry").hidden = true;
+        filterRows();
+    });
+    filterRows();
+
     function updateActions() {
         actions.disabled = !ready || stale || busy;
-        bulkReview.disabled = busy;
+        if (bulkReview) bulkReview.disabled = busy;
         draft.readOnly = busy;
     }
 
@@ -41,6 +77,7 @@
             !window.confirm("Discard the draft for " + alert.dataset.title + "?")) return;
         link(alert.value)?.removeAttribute("aria-current");
         if (box.value !== alert.value) draft.value = "";
+        filterRows();
         alert.value = box.value;
         alert.disabled = false;
         alert.dataset.title = box.dataset.title;
@@ -58,8 +95,13 @@
     }
 
     preview.addEventListener("ace-preview", event => {
+        if (event.detail === "updated") {
+            review?.dispatchEvent(new Event("ace-refresh"));
+            return;
+        }
         ready = event.detail === "ready";
         updateActions();
+        if (event.detail === "error") review?.dispatchEvent(new Event("ace-refresh"));
     });
     queue.addEventListener("click", event => {
         const target = event.target.closest("[data-preview]");
@@ -92,6 +134,8 @@
         const focused = document.activeElement;
         const focusRow = focused.closest("tr")?.id;
         queueMicrotask(() => {
+            // A late result can change categories while the analyst is reading.
+            filterRows(row(alert.value));
             const current = link(alert.value);
             if (current) {
                 current.setAttribute("aria-current", "true");
@@ -102,6 +146,7 @@
                 target?.querySelector(focused.tagName)?.focus({preventScroll: true});
             }
             if (!stale && alert.value) checkCursor();
+            if (view && !stale && ready && !busy) preview.dispatchEvent(new Event("ace-preview-refresh"));
             review?.dispatchEvent(new Event("ace-refresh"));
         });
     }, true);
@@ -129,7 +174,8 @@
         const body = new URLSearchParams(new FormData(event.target, button));
         const commenting = !decision && !body.has("owner");
         const targets = body.getAll("alert");
-        const next = row(alert.value)?.nextElementSibling?.querySelector("input[name=alert]")?.value;
+        const visible = boxes();
+        const next = visible[visible.findIndex(box => box.value === alert.value) + 1]?.value;
         busy = true;
         updateActions();
         if (decision) dialog.inert = true;

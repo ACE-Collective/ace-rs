@@ -1685,3 +1685,42 @@ async fn workload_shares_keep_alert_types_and_queues_separate_across_filters() {
         }
     }
 }
+
+#[tokio::test]
+async fn recognition_exposure_records_only_history_status() {
+    let stack =
+        stack_from(|service| metrics(service).with_workspace(crate::workspaces::recognition()))
+            .await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    crate::workspaces::join_group(&stack, &alice, "Testers").await;
+    let session = session_of(&stack, "alice").await;
+    let id = list_alert(&stack, "Scheduled upload", "2026-07-01T15:00:00Z", None).await;
+    let mut payload = batch(id);
+    payload["screen"] = json!("preview");
+    payload["events"] = json!([{"id": Uuid::new_v4(), "kind": "exposure", "history":"incomplete"}]);
+    let send = |payload: &serde_json::Value| {
+        send_in(&stack, &session, payload, "?workspace=recognition").send()
+    };
+    assert_eq!(
+        send(&payload).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let outcome: String =
+        sqlx::query_scalar("SELECT outcome FROM workspace_metrics.events WHERE kind='exposure'")
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .unwrap();
+    assert_eq!(outcome, "history_incomplete");
+    payload["events"][0]["history"] = json!("private comment");
+    assert_eq!(
+        send(&payload).await.unwrap().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    payload["events"][0]["history"] = json!("complete");
+    payload["events"][0]["kind"] = json!("review");
+    assert_eq!(
+        send(&payload).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+}

@@ -37,6 +37,8 @@ pub struct History {
     /// Same rule, version and anchors but at least one changed attribute.
     pub different: Pattern,
     pub warnings: Warnings,
+    /// The newest visible detection can contradict even an exact match.
+    pub latest_detection: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -360,6 +362,10 @@ impl Service {
                                   AND due.alerted_at >= r.alerted_at - interval '720 hours'
                                   AND due.alerted_at < r.alerted_at)) AS "incomplete!",
                    (r.pass > r.completed_pass AND r.cancelled_at IS NULL) AS "running!",
+                   (SELECT left(d.description, 180) FROM analysis.detections d
+                    LEFT JOIN analysis.observables o ON o.root_id = d.root_id AND o.id = d.observable_id
+                    WHERE d.root_id = r.id AND o.ignored IS NOT TRUE
+                    ORDER BY d.id DESC LIMIT 1) AS latest_detection,
                    (EXISTS (SELECT FROM analysis.results x WHERE x.root_id = r.id AND x.error IS NOT NULL)
                    OR EXISTS (SELECT FROM queue.tasks t WHERE t.root_id = r.id AND t.state = 'failed')) AS "failed!"
                FROM analysis.roots r
@@ -414,6 +420,7 @@ impl Service {
                 end: row.end,
                 coverage,
                 rule: row.rule.clone(),
+                latest_detection: row.latest_detection.clone(),
                 version: row.version,
                 anchors: row.anchors.as_deref().cloned().unwrap_or_default(),
                 exact: examples(exact)?,

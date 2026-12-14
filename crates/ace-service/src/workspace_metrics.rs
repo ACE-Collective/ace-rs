@@ -20,6 +20,15 @@ pub enum Interaction {
     Cancellation,
 }
 
+/// A browser can report coverage but cannot supply an arbitrary outcome.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryVisibility {
+    Complete,
+    Incomplete,
+    Unavailable,
+}
+
 /// One interval since the previous event. The browser supplies observations
 /// only. A submit can fail or never reach the server.
 #[derive(Deserialize, Serialize)]
@@ -80,6 +89,21 @@ impl Event {
             bulk_count: None,
             has_comment: None,
         }
+    }
+
+    pub fn history_exposure(
+        id: Uuid,
+        alert: Uuid,
+        timing: Option<Timing>,
+        history: HistoryVisibility,
+    ) -> Self {
+        let mut event = Self::timed(id, Some(alert), Interaction::Exposure, timing);
+        event.outcome = Some(match history {
+            HistoryVisibility::Complete => "history_complete",
+            HistoryVisibility::Incomplete => "history_incomplete",
+            HistoryVisibility::Unavailable => "history_unavailable",
+        });
+        event
     }
 
     pub fn preference_change() -> Self {

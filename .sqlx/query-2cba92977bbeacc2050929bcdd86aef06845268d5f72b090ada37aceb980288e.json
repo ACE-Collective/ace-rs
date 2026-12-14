@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id AS \"id!\", r.alerted_at AS \"end!\", r.alerted_at - interval '720 hours' AS \"start!\",\n                   r.disposition, r.dispositioned_at, r.dispositioned_by,\n                   c.rule, c.version AS \"version?\", c.reason,\n                   c.anchors AS \"anchors: Json<Fields>\", c.attributes AS \"attributes: Json<Fields>\",\n                   (c.pending IS NOT FALSE OR EXISTS (SELECT FROM analysis.activity_backfill)\n                       OR EXISTS (SELECT FROM analysis.activity due WHERE due.pending\n                                  AND due.alerted_at >= r.alerted_at - interval '720 hours'\n                                  AND due.alerted_at < r.alerted_at)) AS \"incomplete!\",\n                   (r.pass > r.completed_pass AND r.cancelled_at IS NULL) AS \"running!\",\n                   (EXISTS (SELECT FROM analysis.results x WHERE x.root_id = r.id AND x.error IS NOT NULL)\n                   OR EXISTS (SELECT FROM queue.tasks t WHERE t.root_id = r.id AND t.state = 'failed')) AS \"failed!\"\n               FROM analysis.roots r\n               LEFT JOIN analysis.activity c ON c.root_id = r.id AND c.alerted_at = r.alerted_at\n               WHERE r.id = ANY($1) AND r.alerted_at IS NOT NULL",
+  "query": "SELECT r.id AS \"id!\", r.alerted_at AS \"end!\", r.alerted_at - interval '720 hours' AS \"start!\",\n                   r.disposition, r.dispositioned_at, r.dispositioned_by,\n                   c.rule, c.version AS \"version?\", c.reason,\n                   c.anchors AS \"anchors: Json<Fields>\", c.attributes AS \"attributes: Json<Fields>\",\n                   (c.pending IS NOT FALSE OR EXISTS (SELECT FROM analysis.activity_backfill)\n                       OR EXISTS (SELECT FROM analysis.activity due WHERE due.pending\n                                  AND due.alerted_at >= r.alerted_at - interval '720 hours'\n                                  AND due.alerted_at < r.alerted_at)) AS \"incomplete!\",\n                   (r.pass > r.completed_pass AND r.cancelled_at IS NULL) AS \"running!\",\n                   (SELECT left(d.description, 180) FROM analysis.detections d\n                    LEFT JOIN analysis.observables o ON o.root_id = d.root_id AND o.id = d.observable_id\n                    WHERE d.root_id = r.id AND o.ignored IS NOT TRUE\n                    ORDER BY d.id DESC LIMIT 1) AS latest_detection,\n                   (EXISTS (SELECT FROM analysis.results x WHERE x.root_id = r.id AND x.error IS NOT NULL)\n                   OR EXISTS (SELECT FROM queue.tasks t WHERE t.root_id = r.id AND t.state = 'failed')) AS \"failed!\"\n               FROM analysis.roots r\n               LEFT JOIN analysis.activity c ON c.root_id = r.id AND c.alerted_at = r.alerted_at\n               WHERE r.id = ANY($1) AND r.alerted_at IS NOT NULL",
   "describe": {
     "columns": [
       {
@@ -133,6 +133,12 @@
       },
       {
         "ordinal": 13,
+        "name": "latest_detection",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
         "name": "failed!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -157,8 +163,9 @@
       true,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "0fd20eabfd7800bbdfe9b9a3494de673b0c30663d74051afe959335d1e5457b6"
+  "hash": "2cba92977bbeacc2050929bcdd86aef06845268d5f72b090ada37aceb980288e"
 }

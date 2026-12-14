@@ -522,6 +522,7 @@ pub struct Row {
     pub id: Uuid,
     pub title: String,
     pub decision_version: String,
+    pub(crate) recognition: Option<crate::recognition::Summary>,
     pub cells: Vec<Cell>,
 }
 
@@ -845,6 +846,7 @@ fn row(
     Row {
         id: alert.id,
         title: alert.title.clone(),
+        recognition: None,
         decision_version: ace_service::disposition_version(
             alert.id,
             alert.disposition.as_deref(),
@@ -1495,6 +1497,9 @@ pub(crate) async fn page(
     }
     let workspace = viewer.layout.workspace;
     let (renderer, queue) = workspace.queue();
+    if renderer.id == crate::workspace::RECOGNITION {
+        crate::recognition::populate(&gui.service, actor, &page, &mut view.list).await;
+    }
     view.refresh
         .push(if view.refresh.contains('?') { '&' } else { '?' });
     view.refresh.push_str("workspace=");
@@ -1557,7 +1562,10 @@ pub(crate) async fn refresh(
     if query.commonalities {
         crate::commonalities::compare(&gui, actor, &page, &query, &mut list).await;
     }
-    let (_, queue) = choice.workspace.queue();
+    let (renderer, queue) = choice.workspace.queue();
+    if renderer.id == crate::workspace::RECOGNITION {
+        crate::recognition::populate(&gui.service, actor, &page, &mut list).await;
+    }
     crate::session::rendered((queue.refresh)(&AlertListFragment { list }))
 }
 
@@ -1636,6 +1644,30 @@ pub(crate) async fn bulk_disposition(
             &parts,
         )
         .into_response();
+    }
+    let recognition_queue = one(&form, "workspace") == Some(crate::workspace::RECOGNITION)
+        && (next == "/" || next.starts_with("/?"));
+    if recognition_queue || one(&form, "evidence").is_some() {
+        let expected = one(&form, "evidence").unwrap_or_default();
+        let unchanged = if let [id] = ids.as_slice()
+            && let Ok(id) = id.parse::<Uuid>()
+            && viewer.layout.workspace.id == crate::workspace::RECOGNITION
+        {
+            match crate::recognition::recheck(&gui, &viewer.actor, id, expected).await {
+                Ok(same) => same,
+                Err(error) => return Failure::from_service(error, &parts).into_response(),
+            }
+        } else {
+            false
+        };
+        if !unchanged {
+            return Failure::new(
+                StatusCode::CONFLICT,
+                "Evidence changed. Review the alert again before deciding.",
+                &parts,
+            )
+            .into_response();
+        }
     }
     // ace3's take_owned: the alerts the analyst agreed to take, each with who owned it then
     let takes = ace_service::confirmed_takes(one(&form, "take_owned").unwrap_or(""));
