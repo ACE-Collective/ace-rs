@@ -2028,6 +2028,53 @@ async fn recognition_rows_keep_matches_and_changes_separate_for_trial_members() 
 }
 
 #[tokio::test]
+async fn recognition_ages_the_same_review_by_the_database_clock() {
+    let mut stack = stack().await;
+    // Keep the test clock on one connection so every queue read sees the time we set.
+    let db = ace_core::Db::connect(&stack.test_db.config().clone().max_connections(1))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE SCHEMA review_clock;
+         CREATE FUNCTION review_clock.now() RETURNS timestamptz LANGUAGE sql STABLE AS $$
+             SELECT current_setting('test.read_at')::timestamptz
+         $$;
+         SET search_path = review_clock, pg_catalog, public;
+         SET test.read_at = '2026-07-02T15:00:00Z'",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    stack.task.abort();
+    let orchestrator = Orchestrator::new(Catalog::new(vec![]), Modes::ace3());
+    stack.service = Service::new(db.clone(), orchestrator);
+    stack.gui = Gui::new(stack.service.clone(), Transport::Plain).with_workspace(recognition());
+    (stack.url, stack.task) = serve_gui(&stack.gui).await;
+
+    let (alice, session) = recognition_analyst(&stack).await;
+    let prior = upload(&stack, 1, "store.example.org", 13).await;
+    upload(&stack, 2, "store.example.org", 13).await;
+    stack
+        .service
+        .disposition(&alice, prior, "FALSE_POSITIVE", None, None)
+        .await
+        .unwrap();
+    index_uploads(&stack).await;
+    for (read_at, age) in [
+        ("2026-07-02T15:05:00Z", "reviewed 5m ago"),
+        ("2026-07-02T16:05:00Z", "reviewed 1h ago"),
+    ] {
+        sqlx::query("SELECT set_config('test.read_at', $1, false)")
+            .bind(read_at)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        let queue = get(&stack, &session, "/alerts/list?workspace=recognition").await;
+        assert!(queue.contains(age), "expected {age} at {read_at}");
+    }
+}
+
+#[tokio::test]
 async fn recognition_preview_shows_changed_values_and_authorized_reasons_after_warnings() {
     let (stack, alice, session) = signed_in(recognition()).await;
     join_group(&stack, &alice, "Testers").await;
@@ -2330,6 +2377,45 @@ async fn assert_no_decision(stack: &Stack, id: uuid::Uuid) {
     .await
     .unwrap();
     assert!(unchanged);
+}
+
+#[tokio::test]
+async fn recognition_refuses_confirmation_after_read_access_is_revoked() {
+    let (stack, alice, session) = signed_in(recognition()).await;
+    join_group(&stack, &alice, "Testers").await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let id = upload(&stack, 1, "store.example.org", 13).await;
+    index_uploads(&stack).await;
+    let path = format!("/alerts/{id}/preview?workspace=recognition");
+    let preview = get(&stack, &session, &path).await;
+    let form = recognition_confirmation(id, attribute(&preview, "data-evidence").unwrap());
+
+    let Actor::User { id: user_id, .. } = alice else {
+        unreachable!()
+    };
+    let revoked = stack
+        .service
+        .revoke(
+            &bootstrap(),
+            &Holder::User(user_id),
+            &PermissionPattern::new("alert", "read").unwrap(),
+            Effect::Allow,
+        )
+        .await
+        .unwrap();
+    assert!(revoked);
+    assert!(
+        stack
+            .service
+            .allowed(&alice, &ace_service::ALERT_WRITE)
+            .await
+            .unwrap()
+    );
+    let response = stack
+        .post_review(&session, &form, "/alerts/disposition/recognition")
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_no_decision(&stack, id).await;
 }
 
 #[tokio::test]
