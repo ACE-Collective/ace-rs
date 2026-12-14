@@ -1,4 +1,5 @@
 mod contract;
+mod pulse;
 
 use ace_gui::list::AlertList;
 use ace_gui::workspace::{Investigation, Queue, Workspace, Workspaces};

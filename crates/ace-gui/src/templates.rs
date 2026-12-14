@@ -163,6 +163,11 @@ impl Layout {
         self.workbench() || self.triage()
     }
 
+    pub fn pulse(&self) -> bool {
+        self.renderer
+            .is_some_and(|renderer| renderer.id == crate::pulse::WORKSPACE.id)
+    }
+
     pub fn recognition(&self) -> bool {
         self.renderer
             .is_some_and(|renderer| renderer.id == crate::workspace::RECOGNITION)

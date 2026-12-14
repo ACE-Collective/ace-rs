@@ -137,6 +137,7 @@ pub mod list;
 pub mod monitoring;
 mod places;
 pub mod preferences;
+mod pulse;
 mod recognition;
 pub mod remediation;
 pub mod saved_filters;
@@ -337,6 +338,10 @@ impl Gui {
         Router::new()
             .route("/", get(list::page))
             .route("/alerts/list", get(list::refresh))
+            .route(
+                "/alerts/pulse",
+                post(pulse::sequence).layer(DefaultBodyLimit::max(4096)),
+            )
             .route(
                 "/workspace/metrics",
                 post(workspace_metrics::interactions).layer(DefaultBodyLimit::max(8192)),

@@ -49,6 +49,7 @@ one Chromium instance, so run them in sequence.
 | `commonalities_browser` | In every trial, expand a group and hover over filled, missing and linked squares. They remain distinct after the queue refreshes in a narrow window. |
 | `workbench_browser` | Saved views open from the sidebar. Ticking the current alert keeps its marker visible while typing. Live changes preserve the draft, a stale decision cannot submit, and a partial bulk failure leaves only the unresolved selection. |
 | `triage_browser` | Open a saved queue by keyboard. A late preview must leave the new selection in place. Check the exact confirmed ID and comment, advancement, the result inspector and return to the queue. |
+| `pulse_browser` | Drag across a late arrival, then set the same dates by keyboard. The same alerts remain after refresh. Check both alerts, compare their events, pin two findings and copy the handoff. Revoking read access prevents another copy. |
 | `recognition_browser` | Cancelling a category change preserves the draft. Open alerts do not count as analyst decisions. Contradictory evidence blocks confirmation until the analyst reviews the change. |
 
 Record the commit, per-screen renderers, test results and any omissions with the

@@ -1,0 +1,29 @@
+{% extends "alert_list.html" %}
+{% block table %}
+<p id="coverage">Page covers {{ list.rows.len() }} of {{ list.total }} alerts · UTC{% if list.total > list.rows.len() as i64 %} · Partial timeline, current page only{% endif %}</p>
+<table class="feed" aria-label="Alerts by event time"><tbody>
+{% for row in list.rows %}
+{% if let Some(event) = row.pulse %}
+<tr id="alert-row-{{ row.id }}" data-at="{{ event.at.timestamp_millis() }}" data-queue="{{ event.queue }}">
+  <td><time datetime="{{ event.at.to_rfc3339() }}">{{ event.at.format("%H:%M") }}</time><small>{{ event.at.format("%d %b") }}</small></td>
+  <td><input type="checkbox" data-compare
+    data-on:change="$_sel = $_sel.filter(id => id !== el.value).concat(el.checked ? [el.value] : [])"
+    data-effect="el.checked = $_sel.includes(el.value); el.dispatchEvent(new Event('pulse-check', {bubbles:true}))"
+    data-version="{{ row.decision_version }}" value="{{ row.id }}" aria-label="Include {{ row.title }} in the sequence" autocomplete="off"></td>
+  <td><a href="/alerts/{{ row.id }}" data-preview="{{ row.id }}" aria-haspopup="dialog">{{ row.title }}</a>
+    <small>{{ event.queue }} / {{ event.source }}</small>
+  </td>
+  <td>
+    {% for cell in row.cells %}
+    {% if (cell.id == "status" || cell.id == "disposition" || cell.id == "remediation") && !cell.text.is_empty() %}
+    <span class="badge">{{ cell.text }}</span>
+    {% endif %}
+    {% endfor %}
+  </td>
+  <td>{% for cell in row.cells %}{% if cell.id == "owner" %}{{ cell.text }}{% endif %}{% endfor %}</td>
+  <td><a href="/alerts/{{ row.id }}" aria-label="Investigate {{ row.title }}">›</a></td>
+</tr>
+{% endif %}
+{% endfor %}
+</tbody></table>
+{% endblock %}

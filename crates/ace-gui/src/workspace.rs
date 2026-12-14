@@ -114,6 +114,7 @@ pub(crate) const RECOGNITION: &str = "recognition";
 /// Register additional workspaces here. Classic is always available.
 pub const REGISTERED: &[Workspace] = &[
     WORKBENCH,
+    crate::pulse::WORKSPACE,
     Workspace {
         id: TRIAGE,
         name: "Triage",

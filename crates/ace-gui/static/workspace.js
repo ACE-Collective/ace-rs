@@ -97,6 +97,7 @@
             }
             if (field.tagName === "SELECT") {
                 const options = Array.from(field.options);
+                if (!options.length) return false;
                 if (field.multiple) return options.some(option => option.selected !== option.defaultSelected);
                 const original = options.findIndex(option => option.defaultSelected);
                 return field.selectedIndex !== Math.max(0, original);

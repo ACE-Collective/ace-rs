@@ -261,3 +261,58 @@ impl Service {
         })
     }
 }
+
+/// A finding from an alert, its arrival or one of its first PREVIEW_ROWS visible detections.
+pub struct Finding {
+    pub alert: Uuid,
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub source: String,
+    pub text: String,
+    pub detection: Option<i64>,
+}
+
+pub const MAX_SEQUENCE_ALERTS: usize = 32;
+
+impl Service {
+    /// Read all selected sources in one snapshot. A removed alert or ignored
+    /// observable must disappear even if the analyst pinned it earlier.
+    pub async fn alert_sequence(
+        &self,
+        actor: &Actor,
+        ids: &[Uuid],
+    ) -> Result<Vec<Finding>, ServiceError> {
+        if ids.is_empty() || ids.len() > MAX_SEQUENCE_ALERTS {
+            return Err(ServiceError::InvalidRequest(format!(
+                "Select between 1 and {MAX_SEQUENCE_ALERTS} alerts."
+            )));
+        }
+        self.gate.read(actor, "alert_sequence", &ALERT_READ, &|tx| {
+            Box::pin(async move {
+                sqlx::raw_sql("SET LOCAL statement_timeout = '1s'").execute(tx.conn()).await?;
+                let rows = sqlx::query!(
+                    r#"SELECT r.id, e.at AS "at!", e.source AS "source!",
+                              left(e.description,$2) AS "text!", e.detection AS "detection?"
+                       FROM analysis.roots r CROSS JOIN LATERAL (
+                           SELECT coalesce(r.event_time,r.created_at) AS at,
+                                  r.event_time_source::text AS source, r.description, NULL::bigint AS detection
+                           UNION ALL SELECT r.alerted_at,'arrival',r.description,NULL
+                           UNION ALL (
+                               SELECT d.created_at,'detection',d.description,d.id
+                               FROM analysis.detections d LEFT JOIN analysis.observables o
+                                 ON o.root_id=d.root_id AND o.id=d.observable_id
+                               WHERE d.root_id=r.id AND o.ignored IS NOT TRUE
+                               ORDER BY d.id LIMIT $3
+                           )
+                       ) e
+                       WHERE r.id=ANY($1) AND r.alerted_at IS NOT NULL
+                       ORDER BY e.at, r.id, e.detection NULLS FIRST, e.source='arrival'"#,
+                    ids, TEXT, PREVIEW_ROWS as i64
+                ).fetch_all(tx.conn()).await?;
+                Ok(rows.into_iter().map(|row| Finding {
+                    alert: row.id, at: row.at, source: row.source,
+                    text: clip(row.text, &mut false), detection: row.detection
+                }).collect())
+            })
+        }).await
+    }
+}
