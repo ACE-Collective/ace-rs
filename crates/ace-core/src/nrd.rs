@@ -16,11 +16,19 @@
 //! rewriting it. While `nrd.state.active_generation_id IS NULL` (before the first generational
 //! publication, or when a test populates `nrd.domains` directly), readers fall back to
 //! `nrd.domains`. On AWS, deploy compatible readers (`core`) before the new writer (`scheduler`).
-//! To roll back after a generational publication without serving stale legacy rows, deploy the
-//! previous `scheduler`, truncate `nrd.domains` and clear `nrd.state.config_hash` while the new
-//! `core` continues reading the active generation, run `nrd_refresh` on the previous `scheduler`
-//! to repopulate `nrd.domains`, set `nrd.state.active_generation_id = NULL`, and then roll back
-//! `core`.
+//!
+//! After migration 0121 is applied, `ace serve --mode core`, `ace serve --mode web`, and
+//! `ace serve-ai` check the database schema version at startup, so a pre-0121 binary aborts with
+//! `MigrateError::VersionMissing(121)` or a schema-version mismatch. Only `ace lambda scheduler`
+//! skips migration checks and can revert directly to a pre-0121 image while `core`, `web`, and
+//! `serve-ai` stay on a 0121-aware build. To roll back writes to `nrd.domains` without serving
+//! stale legacy rows, deploy the previous `ace lambda scheduler`, truncate `nrd.domains` and clear
+//! `nrd.state.config_hash` while the 0121-aware `core` continues reading the active generation,
+//! run `nrd_refresh` on the previous `scheduler` to repopulate `nrd.domains`, and set
+//! `nrd.state.active_generation_id = NULL` so 0121-aware readers fall back to `nrd.domains`. To
+//! also downgrade `core`, `web`, or `serve-ai` to a pre-0121 binary, drain those services first,
+//! drop `nrd.state.active_generation_id`, `nrd.generation_domains`, and `nrd.generations`, and
+//! delete version `121` from `public._sqlx_migrations` before starting the older image.
 //!
 //! The names are normalized as ace3 normalizes them, by `ace_sdk::nrd`, which the module uses too:
 //! a feed's line with `normalize_line`, and a value the module asks about with `normalize_lookup`
