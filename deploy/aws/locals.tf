@@ -50,16 +50,14 @@ locals {
   default_ecr_repositories = toset(["ace", "parsers", "sandbox", "lookups", "scanners"])
   ecr_repositories         = setunion(local.default_ecr_repositories, var.extra_ecr_repositories)
 
-  image_uris = merge(
-    { for k, r in aws_ecr_repository.this : k => "${r.repository_url}:${var.image_tag}" },
-    {
-      ace      = coalesce(var.image_uris.ace, "${aws_ecr_repository.this["ace"].repository_url}:${var.image_tag}")
-      parsers  = coalesce(var.image_uris.parsers, "${aws_ecr_repository.this["parsers"].repository_url}:${var.image_tag}")
-      sandbox  = coalesce(var.image_uris.sandbox, "${aws_ecr_repository.this["sandbox"].repository_url}:${var.image_tag}")
-      lookups  = coalesce(var.image_uris.lookups, "${aws_ecr_repository.this["lookups"].repository_url}:${var.image_tag}")
-      scanners = coalesce(var.image_uris.scanners, "${aws_ecr_repository.this["scanners"].repository_url}:${var.image_tag}")
-    },
-  )
+  externally_managed_images = toset([for k in local.ecr_repositories : k if try(length(var.image_uris[k]) > 0, false)])
+  image_uris = {
+    for k, r in aws_ecr_repository.this : k => (
+      contains(local.externally_managed_images, k) ? var.image_uris[k] :
+      var.application_release == null ? "${r.repository_url}:${var.image_tag}" :
+      try(var.application_release.images[k], null)
+    )
+  }
 
   # Image of every Lambda function, keyed as lambda_function_arns is. image_key names the module ECR
   # repository whose image a function runs, or is null when the site gave the function an image_uri of

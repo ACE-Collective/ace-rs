@@ -252,9 +252,6 @@ locals {
     },
   )
 
-  # An image a site pinned through image_uris is Terraform's to change, not a release tool's.
-  externally_managed_images = toset([for k in local.ecr_repositories : k if lookup(var.image_uris, k, null) != null])
-
   # Each field is listed by hand so that no environment, secret or tag reaches the output.
   application_targets = {
     schema_version  = 1

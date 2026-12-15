@@ -179,8 +179,111 @@ release (which images to deploy); the release tool brings that. Before changing 
 checks that its credentials are in `account_id` and `region` and that each function and service it
 will update exists with the name the copy gives. It skips externally managed targets.
 
-The next `terraform apply` puts back the images `image_tag` and `image_uris` name, so a site that
-releases outside Terraform moves `image_tag` to each release as well.
+## Application releases outside Terraform
+
+By default `application_release` is null. Terraform selects both service revisions and all function
+images from `image_tag` and the configured overrides. This can roll back a direct AWS deployment on
+the next apply. To release through AWS, pass the last verified release to each infrastructure run.
+A routine release only needs AWS access, the published targets and the release record. It needs no
+Terraform plan, apply, state or workspace API.
+
+### Version 1 of `application_release`
+
+Keep one durable record per environment. The infrastructure caller must reject a missing, unreadable
+or null record. For example, use a required root variable with `nullable = false`, set
+`application_release = var.application_release` in the module call and supply a JSON variable file
+with the record under `application_release`. Never fall back to null on a read error.
+
+| Field | Required value |
+| --- | --- |
+| `schema_version`, `release_id`, `status` | Number `1`, a nonempty build identifier and `"verified"`. Any other status blocks the run. |
+| `account_id`, `region`, `name_prefix` | Strings from the target inventory, checked against the provider and module. |
+| `images` | Map each distinct image key used by a managed target to its inventory `repository_url` followed by `@sha256:` and 64 lowercase hex digits. Omit unused repositories and external overrides. |
+| `task_definitions` | Map `core` and `web` to the exact task definition ARNs their services use, including the revision numbers. |
+| `template_sha256` | Map the same services to the last verified `application_task_template_sha256` output values. Each hash covers the configured task settings except the image and tags. |
+
+Use the same digest for every target sharing an image key, including collectors, hunts and extra
+pools. Set `ACE_RS_SCANNER_IMAGE_ID` to the full scanner digest URI. Remove any separate value in
+`lambda_pools.scanners.extra_env` before handing the scanner to a release tool.
+An explicit `image_uris` pin or per-function `image_uri` stays under Terraform control. With
+`image_uris.ace` pinned, both task maps must be empty objects.
+
+### Bootstrap and routine releases
+
+1. Serialize releases and infrastructure runs with a single lock per environment. Hold it through
+   verification and publication. Set a deadline for each call and wait. Terraform's state lock
+   alone cannot exclude a direct AWS update.
+2. Bootstrap with the running build. Read the actual task ARNs with `DescribeServices`, their
+   definitions with `DescribeTaskDefinition`, running task digests with `DescribeTasks` and each
+   function's `Code.ResolvedImageUri` with `GetFunction`. Check all targets against the inventory,
+   including the scanner ID. For a new environment, deploy once in default mode first. For an
+   existing deployment, inspect the plan for the new outputs without applying any old image pins.
+   Verify the non-image settings of each live definition against the planned Terraform template
+   before recording its hash. If they differ, reconcile the settings first.
+3. Before changing AWS, mark the record in progress so even a crashed release blocks applies.
+   If you need a rollback target, preserve a separate revision for each service before the first
+   release apply. Register a copy with a database-compatible image pinned by digest, verify its
+   settings, digest and `ACTIVE` status, and save the full ARN. The first apply can deregister the
+   original Terraform revisions.
+4. Replace any tag references with the running digests. For each service, copy its active task
+   definition, change only the image and select the new revision by full ARN. Never select the
+   latest family revision. For the scanner, follow [Updating the scanner](#updating-the-scanner)
+   below. For other managed functions, send the digest URI to `UpdateFunctionCode`. Once all
+   updates succeed and services stabilize, verify every target again, then atomically publish
+   the verified record.
+   For each later release, follow this procedure with the new digests and carry the hashes forward.
+   If any step fails, leave the record incomplete until an operator reconciles all targets.
+5. Before every plan and immediately before applying, check the record version and inventory,
+   compare every live target with the verified record and confirm the lock is still yours. Discard
+   saved plans on any change or lock loss. The module checks active service ARNs and task images
+   during refresh. It cannot tell whether a saved plan or a Lambda digest became stale afterward.
+
+### Updating the scanner
+
+Lambda can [invoke a function between code and configuration updates](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-lambda-function.html).
+A job in that gap can cache a result under the wrong scanner ID. At bootstrap and on each
+release, hold the environment lock and keep the record in progress through these steps.
+
+1. Find the scanner's SQS mapping with `ListEventSourceMappings`. Save its UUID and original
+   state (`Enabled` or `Disabled`) in the durable in-progress record. If enabled, call
+   `UpdateEventSourceMapping` with `Enabled=false`. Wait for `GetEventSourceMapping` to report
+   `Disabled` before either function update. Prevent any other callers from invoking the scanner.
+2. Send the digest URI to `UpdateFunctionCode`. Wait for `LastUpdateStatus=Successful`. Then call
+   `UpdateFunctionConfiguration` with `ACE_RS_SCANNER_IMAGE_ID` set to that URI and all other
+   environment variables preserved. Wait again for `LastUpdateStatus=Successful`.
+3. Read `GetFunction` and check that both `Code.ResolvedImageUri` and the scanner ID equal the
+   intended digest URI. Only then restore the saved mapping state. Leave a previously disabled
+   mapping off. Wait for `GetEventSourceMapping` to confirm that state before publishing.
+
+On error, timeout or interruption, keep the record incomplete and alert an operator. Jobs can
+stay queued while the mapping is off. Under the lock, read the saved state and check AWS again.
+If the update is incomplete, confirm the mapping is disabled before finishing the update or
+restoring the previous verified build and ID. Repeat step 3 and verify all targets before
+publishing.
+
+### Infrastructure changes and return to managed mode
+
+Terraform continues to manage IAM, networking, sizing, secret references, environment and triggers.
+After a direct release it can register new task templates with the active digest without moving
+either service. The [AWS provider](https://github.com/hashicorp/terraform-provider-aws/blob/v6.75.0/internal/service/ecs/task_definition.go#L723-L735)
+retains a replaced revision only if its prior state already has `skip_destroy = true`. The first
+release apply sets that flag on the new templates. Later replacements retain those revisions.
+Deregister obsolete revisions only after checking running services and rollback needs.
+
+A change to a task template, such as `core_cpu`, fails validation and names the services that
+need new revisions. Review the change and set `apply_task_templates = ["core"]` in the module
+call for that apply if only core changed. The list must match exactly. Terraform selects the new
+template with the verified digest for those services. Under the same lock, block further runs
+until the rollout stabilizes, verify the settings and digest, replace the recorded ARNs and hashes,
+publish the refreshed targets and clear `apply_task_templates`. Review a fresh plan before
+unlocking. Do the same reconciliation after a partial apply.
+
+To return to Terraform control, freeze direct releases under the lock. Pin every built-in image
+in `image_uris` to its verified digest and each custom image in the corresponding `image_uri`.
+Keep existing overrides. Set `application_release = null` and clear `apply_task_templates`.
+Check that the plan selects the same build everywhere, including the scanner ID. Apply and wait
+for the services to stabilize before retiring the release record. Never redeploy an older build
+against an incompatible database schema.
 
 ## Example site instantiation
 
