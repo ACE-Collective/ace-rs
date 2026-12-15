@@ -27,6 +27,11 @@ def git(cwd: str, *args: str) -> str:
     return res.stdout.strip()
 
 
+def load(path: str) -> dict:
+    with open(path, encoding="utf-8") as fp:
+        return __import__("json").load(fp)
+
+
 def write(root: str, rel: str, text: str) -> None:
     path = os.path.join(root, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -74,10 +79,13 @@ class BuildLockScriptTests(unittest.TestCase):
         }
         scope = {"workspace": False, "packages": ["ace-gui"], "changed": ["ace-gui"], "outside": [], "reason": "test"}
         exec_prefix = "docker compose -f /a/compose.yaml exec -T -e CI=true dev flock -w 1800 /workspace/target/.ace-build.lock"
-        script = prepare.checks_script(
-            "/tmp/repo", "/tmp/out", 1, exec_prefix, scope, packages,
-            sql=False, manifests=False, coverage=False, rust_files=["crates/ace-gui/src/lib.rs"],
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "Cargo.toml"), "w", encoding="utf-8") as fp:
+                fp.write("[workspace]\n")
+            script = prepare.checks_script(
+                tmp, "/tmp/out", 1, exec_prefix, scope, packages,
+                sql=False, manifests=False, coverage=False, rust_files=["crates/ace-gui/src/lib.rs"],
+            )
         # Single docker compose exec wrapping all build/test steps under one flock
         self.assertIn("flock -w", script)
         self.assertIn(".ace-build.lock", script)
@@ -86,6 +94,92 @@ class BuildLockScriptTests(unittest.TestCase):
         self.assertIn("cargo clippy --locked --all-targets -p ace-gui -- -D warnings", script)
         self.assertIn("cargo nextest run --locked --no-fail-fast -p ace-gui", script)
         self.assertIn("cargo test --doc --locked -p ace-gui", script)
+
+    def test_checks_script_runs_the_site_checks_when_the_repo_has_no_cargo_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, ".factory"))
+            with open(os.path.join(tmp, ".factory", "config.toml"), "w", encoding="utf-8") as fp:
+                fp.write(
+                    '[[check]]\nname = "fmt"\ncommand = "terraform fmt -check -recursive"\n\n'
+                    '[[check]]\nname = "validate"\ncommand = "bin/validate {changed}"\npaths = ["*.tf", "*/*.tf"]\n\n'
+                    '[[check]]\nname = "lint"\ncommand = "lint {changed}"\npaths = ["*.py"]\n'
+                )
+            exec_prefix = "docker compose -f /a/compose.yaml exec -T -e CI=true dev flock -w 1800 /workspace/target/.ace-build.lock"
+            scope = {"workspace": False, "packages": [], "changed": [], "outside": [], "reason": "test"}
+            script = prepare.checks_script(
+                tmp, "/tmp/out", 1, exec_prefix, scope, {},
+                sql=False, manifests=False, coverage=False, rust_files=[],
+                changed_files=["envs/dev/main.tf", "README.md"],
+            )
+        self.assertNotIn("cargo", script)
+        self.assertIn("step fmt sh -c 'terraform fmt -check -recursive'", script)
+        self.assertIn("step validate sh -c 'bin/validate envs/dev/main.tf'", script)
+        self.assertIn("== lint: skipped, it changes none of *.py", script)
+        self.assertNotIn("exit[lint]", script)
+
+    def test_checks_script_fails_when_a_repo_without_cargo_has_no_site_checks(self) -> None:
+        exec_prefix = "docker compose exec -T -e CI=true dev"
+        scope = {"workspace": False, "packages": [], "changed": [], "outside": [], "reason": "test"}
+        with tempfile.TemporaryDirectory() as tmp:
+            script = prepare.checks_script(
+                tmp, "/tmp/out", 1, exec_prefix, scope, {},
+                sql=False, manifests=False, coverage=False, rust_files=[], changed_files=["main.tf"],
+            )
+        self.assertNotIn("cargo", script)
+        self.assertIn("exit[checks]=2", script)
+        self.assertFalse(prepare.checks_text_passed(
+            "== checks: none\nexit[checks]=2: no Cargo.toml and no [[check]] in .factory/config.toml\n== done\n"))
+
+    def _site_script(self, config: str, changed: list[str], deleted: list[str] | None = None) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, ".factory"))
+            with open(os.path.join(tmp, ".factory", "config.toml"), "w", encoding="utf-8") as fp:
+                fp.write(config)
+            scope = {"workspace": False, "packages": [], "changed": [], "outside": [], "reason": "test"}
+            return prepare.checks_script(
+                tmp, "/tmp/out", 1, "docker compose exec -T -e CI=true dev", scope, {},
+                sql=False, manifests=False, coverage=False, rust_files=[],
+                changed_files=changed, deleted_files=deleted or [],
+            )
+
+    def _run_inner(self, script: str) -> str:
+        """The script's container steps, run by a local sh in place of the dev container."""
+        inner = script.split("<<'ACE_CHECKS_EOF'\n", 1)[1].split("ACE_CHECKS_EOF\n", 1)[0]
+        # the build lock is the dev container's; a host with flock would otherwise try /workspace/target
+        env = {**os.environ, "ACE_RS_BUILD_SLOT_LOCKED": "1"}
+        result = subprocess.run(["sh", "-s"], input=inner + "echo '== done'\n", capture_output=True, text=True, env=env)
+        self.assertEqual(result.stderr, "", result.stderr)
+        return result.stdout
+
+    def test_site_checks_pass_when_every_check_is_skipped(self) -> None:
+        script = self._site_script('[[check]]\nname = "validate"\ncommand = "false {changed}"\npaths = ["*.tf"]\n',
+                                   ["README.md"])
+        output = self._run_inner(script)
+        self.assertIn("== validate: skipped", output)
+        self.assertIn("exit[checks]=0", output)
+        self.assertTrue(prepare.checks_text_passed(output))
+
+    def test_site_checks_fail_when_the_config_does_not_parse(self) -> None:
+        script = self._site_script("bad = [\n", ["main.tf"])
+        self.assertNotIn("cargo", script)
+        output = self._run_inner(script)
+        self.assertIn("exit[checks]=2", output)
+        self.assertIn("does not parse", output)
+        self.assertFalse(prepare.checks_text_passed(output))
+
+    def test_a_site_check_that_asks_for_deleted_files_runs_when_a_change_only_deletes(self) -> None:
+        config = ('[[check]]\nname = "fmt"\ncommand = "fmt {changed}"\npaths = ["*.tf"]\n\n'
+                  '[[check]]\nname = "validate"\ncommand = "validate {changed} {deleted}"\npaths = ["*.tf"]\n')
+        script = self._site_script(config, ["README.md"], deleted=["modules/a/outputs.tf"])
+        self.assertIn("== fmt: skipped", script)
+        self.assertIn("step validate sh -c 'validate  modules/a/outputs.tf'", script)
+
+    def test_check_commands_fill_in_the_changed_files_a_check_matches(self) -> None:
+        planned = prepare.check_commands(
+            [{"name": "v", "command": "v {changed}", "paths": ["*.tf"]}, {"name": "all", "command": "a {changed}"}],
+            ["a.tf", "b c.md"],
+        )
+        self.assertEqual(planned, [{"name": "v", "command": "v a.tf"}, {"name": "all", "command": "a a.tf 'b c.md'"}])
 
 
 class RebaseDeltaTests(unittest.TestCase):
@@ -451,6 +545,67 @@ class DeltaScopeAndCacheTests(unittest.TestCase):
         p_json2 = __import__("json").loads(p_res2.stdout)
         self.assertFalse(p_json2["checks_reused"])
         self.assertFalse(os.path.exists(os.path.join(p_json2["bundle"], "checks.txt")))
+
+
+    def test_a_repo_without_cargo_checks_deleted_files_and_the_whole_change_every_round(self) -> None:
+        repo = os.path.realpath(os.path.join(self.tmp.name, "tfrepo"))
+        state_dir = os.path.join(self.tmp.name, "tfstate")
+        fake_exec = os.path.join(self.tmp.name, "tf-fake-exec")
+        os.makedirs(repo)
+        git(repo, "init", "-b", "main")
+        write(repo, ".factory/config.toml",
+              '[[check]]\nname = "v"\ncommand = "v {changed} -- {deleted}"\npaths = ["*.tf"]\n')
+        for name in ("a.tf", "b.tf", "gone.tf"):
+            write(repo, name, f"# {name}\n")
+        write(repo, "old.tf", "# a file long enough that git sees its move as a rename\n" * 5)
+        git(repo, "add", ".")
+        git(repo, "commit", "-m", "init")
+        git(repo, "checkout", "-b", "feat")
+        write(repo, "a.tf", "# a.tf changed\n")
+        git(repo, "rm", "-q", "gone.tf")
+        git(repo, "mv", "old.tf", "new.tf")
+        git(repo, "commit", "-m", "change a, delete gone, rename old")
+        with open(fake_exec, "w", encoding="utf-8") as fp:
+            fp.write("#!/bin/sh\nif [ \"$1\" = \"true\" ]; then exit 0; fi\necho 'exit[v]=0'\n")
+        os.chmod(fake_exec, 0o755)
+        prepare_py = os.path.join(HERE, "prepare.py")
+
+        def round_checks() -> tuple[str, dict]:
+            res = subprocess.run(
+                [sys.executable, prepare_py, "--repo", repo, "--base", "main",
+                 "--exec", fake_exec, "--state-dir", state_dir],
+                capture_output=True, text=True, check=True,
+            )
+            bundle = __import__("json").loads(res.stdout)["bundle"]
+            with open(os.path.join(bundle, "checks.sh"), encoding="utf-8") as fp:
+                script = fp.read()
+            # the round passes and finishes, so the next one is a delta round
+            self.write_checks(bundle, ok=True)
+            write(bundle, "summary.json", "{}\n")
+            return script, load(os.path.join(bundle, "target.json"))
+
+        script, _ = round_checks()
+        self.assertIn("step v sh -c 'v a.tf new.tf -- gone.tf old.tf'", script)
+        write(repo, "b.tf", "# b.tf changed in a fix round\n")
+        git(repo, "commit", "-qam", "fix round touches b only")
+        script, target = round_checks()
+        self.assertEqual(target.get("checks_scope_kind"), "delta")
+        self.assertIn("step v sh -c 'v a.tf b.tf new.tf -- gone.tf old.tf'", script)
+
+        # --verify, which factory.py verify runs before each push, gets the removed files too: a
+        # fake exec that keeps the steps it is sent stands in for the dev container
+        sent = os.path.join(self.tmp.name, "tf-sent")
+        capture_exec = os.path.join(self.tmp.name, "tf-capture-exec")
+        with open(capture_exec, "w", encoding="utf-8") as fp:
+            fp.write(f"#!/bin/sh\nif [ \"$1\" = \"true\" ]; then exit 0; fi\ncat > {sent}\necho 'exit[v]=0'\n")
+        os.chmod(capture_exec, 0o755)
+        subprocess.run(
+            [sys.executable, prepare_py, "--verify", "--no-cache", "--repo", repo, "--base", "main",
+             "--exec", capture_exec, "--state-dir", state_dir],
+            capture_output=True, text=True, check=True,
+        )
+        with open(sent, encoding="utf-8") as fp:
+            self.assertIn("step v sh -c 'v a.tf b.tf new.tf -- gone.tf old.tf'", fp.read())
 
 
 class CompactResumeAndRecordTests(unittest.TestCase):

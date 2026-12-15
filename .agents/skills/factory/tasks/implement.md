@@ -85,7 +85,8 @@ Before pushing, run every check that applies through `dev_exec` (and on the host
   - `python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <worktree>` on the host
     until it prints `nothing found` (or only leads with an explicit justification comment)
 - **Site workspace:**
-  - `$F checks TICKET --repo <name>` (runs the site's `.factory/config.toml` checks)
+  - `$F checks TICKET --repo <name>` (runs the site's `.factory/config.toml` checks; skip it in a
+    site with no root `Cargo.toml`, where `$F verify` in step 6 runs the same checks)
   - `python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <worktree>`
 
 Check Docker disk space first (`docker run --rm alpine:3.24.2 df -h /`) if running heavy builds or
@@ -150,8 +151,9 @@ For each configured site workspace `<site>`:
      on the pinned tag, or running `terraform apply` against a new `deploy/aws/` tag.
 3. For **tag-independent** changes in `<site>`:
    - Create `<site>`'s worktree with `$F worktree TICKET --repo <site>`, apply the change, and run
-     `<site>`'s checks (`$F checks TICKET --repo <site>`, host `make stack-check` if Compose or
-     Dockerfiles changed, and `prepare.py --check --repo <worktree>`).
+     `<site>`'s checks (`$F checks TICKET --repo <site>`, or `$F verify TICKET --repo <site>` alone
+     in a site with no root `Cargo.toml`, host `make stack-check` if Compose or Dockerfiles changed,
+     and `prepare.py --check --repo <worktree>`).
    - If a check fails only because the change actually needs the unmerged `ace-rs` commit (for
      example, `bin/check-stack` comparing against the pinned `ace-rs` commit), discard only
      `<site>`'s worktree with `$F worktree-remove TICKET --repo <site> --discard` and treat that

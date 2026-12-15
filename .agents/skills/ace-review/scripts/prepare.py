@@ -366,9 +366,57 @@ def wall_clock_step_inner(repo: str, packages: dict, rust_files: list[str]) -> s
             f"-p ace-wall-clock --target-dir \"${{CARGO_TARGET_DIR:-target}}/ace-wall-clock\" -- {files}'")
 
 
+def check_commands(checks: list[dict], changed: list[str], deleted: list[str] | None = None) -> list[dict]:
+    """A site's `.factory/config.toml` checks as commands. `{changed}` becomes the changed files
+    that still exist and `{deleted}` the ones a change removed (a rename's old path included), each
+    narrowed to what the check's `paths` patterns match. A check whose patterns match none of the
+    files it asks for (deleted ones only when its command has `{deleted}`) is skipped."""
+    def matching(files: list[str], check: dict) -> list[str]:
+        return [f for f in files if any(fnmatch.fnmatch(f, p) for p in check["paths"])] if check.get("paths") else files
+
+    planned = []
+    for check in checks:
+        files = matching(changed, check)
+        gone = matching(deleted or [], check) if "{deleted}" in check["command"] else []
+        if check.get("paths") and not files and not gone:
+            planned.append({"name": check["name"], "skipped": "it changes none of " + ", ".join(check["paths"])})
+            continue
+        command = check["command"].replace("{changed}", " ".join(shlex.quote(f) for f in files))
+        planned.append({"name": check["name"], "command": command.replace("{deleted}", " ".join(shlex.quote(f) for f in gone))})
+    return planned
+
+
+def site_check_steps(repo: str, changed_files: list[str], deleted_files: list[str]) -> list[str]:
+    """The steps of a repo with no Cargo workspace (a site's Terraform, say): its own
+    `.factory/config.toml` checks, since the cargo steps have nothing to run on."""
+    try:
+        config = tomllib.loads(read_file(os.path.join(repo, ".factory", "config.toml")) or "")
+    except tomllib.TOMLDecodeError as e:
+        return ["echo '== checks: .factory/config.toml'",
+                f"echo {shlex.quote(f'exit[checks]=2: .factory/config.toml does not parse: {e}')}"]
+    checks = config.get("check", [])
+    if not checks:
+        return ["echo '== checks: none'",
+                "echo 'exit[checks]=2: no Cargo.toml and no [[check]] in .factory/config.toml'"]
+    steps = []
+    for check in check_commands(checks, changed_files, deleted_files):
+        if "skipped" in check:
+            note = f"== {check['name']}: skipped, {check['skipped']}"
+            steps.append(f"echo {shlex.quote(note)}")
+        else:
+            steps.append(f"step {shlex.quote(check['name'])} sh -c {shlex.quote(check['command'])}")
+    if not any(step.startswith("step ") for step in steps):
+        # checks_text_passed wants at least one exit line, and skipping every check is a pass
+        steps.append("echo 'exit[checks]=0: every check skipped'")
+    return steps
+
+
 def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dict, packages: dict,
-                  sql: bool, manifests: bool, coverage: bool, rust_files: list[str]) -> str:
-    """The checks, as a POSIX sh script run on the host from anywhere.
+                  sql: bool, manifests: bool, coverage: bool, rust_files: list[str],
+                  changed_files: list[str] | None = None, deleted_files: list[str] | None = None) -> str:
+    """The checks, as a POSIX sh script run on the host from anywhere. A repo with no Cargo
+    workspace runs its `.factory/config.toml` checks over `changed_files` and `deleted_files`
+    instead of cargo's.
 
     Acquires one bounded flock on ${CARGO_TARGET_DIR:-/workspace/target}/.ace-build.lock for
     the entire container check sequence so concurrent worktrees serialize cleanly without
@@ -392,22 +440,28 @@ def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dic
         '    flock -w "$TIMEOUT" 9 || { echo "exit[build-lock]=124: timed out waiting for $LOCK"; exit 124; }',
         '  fi',
         'fi',
-        'step disk sh -c \'df -h "${CARGO_TARGET_DIR:-target}"\'',
-        'step fmt cargo fmt --all --check',
     ]
-    if args:
-        inner.append(f"step clippy cargo clippy --locked --all-targets {' '.join(args)} -- -D warnings")
-        inner.append(f"step nextest cargo nextest run --locked --no-fail-fast {' '.join(args)}")
-        if doc_args:
-            inner.append(f"step doctests cargo test --doc --locked {' '.join(doc_args)}")
-    inner.append(wall_clock_step_inner(repo, packages, rust_files))
-    if sql:
-        if os.path.exists(os.path.join(repo, "tools", "sqlx-check")):
-            inner.append("step sqlx tools/sqlx-check")
-        else:
-            inner.append("step sqlx sh -c 'cargo sqlx migrate run && cargo sqlx prepare --workspace --check'")
-    if manifests and "ace-layering" in packages:
-        inner.append("step layering cargo run --locked --quiet -p ace-layering")
+    cargo = os.path.isfile(os.path.join(repo, "Cargo.toml"))
+    if not cargo:
+        inner += site_check_steps(repo, changed_files or [], deleted_files or [])
+    else:
+        inner += [
+            'step disk sh -c \'df -h "${CARGO_TARGET_DIR:-target}"\'',
+            'step fmt cargo fmt --all --check',
+        ]
+        if args:
+            inner.append(f"step clippy cargo clippy --locked --all-targets {' '.join(args)} -- -D warnings")
+            inner.append(f"step nextest cargo nextest run --locked --no-fail-fast {' '.join(args)}")
+            if doc_args:
+                inner.append(f"step doctests cargo test --doc --locked {' '.join(doc_args)}")
+        inner.append(wall_clock_step_inner(repo, packages, rust_files))
+        if sql:
+            if os.path.exists(os.path.join(repo, "tools", "sqlx-check")):
+                inner.append("step sqlx tools/sqlx-check")
+            else:
+                inner.append("step sqlx sh -c 'cargo sqlx migrate run && cargo sqlx prepare --workspace --check'")
+        if manifests and "ace-layering" in packages:
+            inner.append("step layering cargo run --locked --quiet -p ace-layering")
 
     shell_entry = f"{base_run} sh /workspace/tools/dev-build-slot sh -s" if use_slot_helper else f"{base_run} sh -s"
     lines = [
@@ -422,7 +476,7 @@ def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dic
         'slot_rc=$?',
         'if [ "$slot_rc" -eq 124 ]; then echo "exit[build-lock]=124"; fi',
     ]
-    if coverage and args:
+    if coverage and cargo and args:
         skips = " ".join(f"--skip {q(t)}" for t in coverage_skips(repo))
         lcov = os.path.join(out, "coverage.lcov")
         # as make coverage builds it: no sccache, which can't cache instrumented builds, and no debug info
@@ -1806,7 +1860,8 @@ def record_bundle_checks(bundle: str, state_dir: str | None = None) -> dict | No
 
 def run_verify(repo: str, state_dir: str, kind: str, tree: str, merge_base: str, head: str,
                exec_prefix: str | None, scope: dict, packages: dict, touches_sql: bool,
-               touches_manifests: bool, rust_files: list[str], no_cache: bool) -> int:
+               touches_manifests: bool, rust_files: list[str], no_cache: bool,
+               changed_files: list[str] | None = None, deleted_files: list[str] | None = None) -> int:
     """Run checks.sh for the current worktree and record a verified check entry when all steps pass."""
     if not exec_prefix:
         print(json.dumps({"ok": False, "error": "no dev service found; pass --exec"}, indent=2))
@@ -1824,7 +1879,8 @@ def run_verify(repo: str, state_dir: str, kind: str, tree: str, merge_base: str,
         script_path = os.path.join(tmp, "checks.sh")
         with open(script_path, "w", encoding="utf-8") as fp:
             fp.write(checks_script(repo, tmp, 0, exec_prefix, scope, packages,
-                                   touches_sql, touches_manifests, False, rust_files))
+                                   touches_sql, touches_manifests, False, rust_files, changed_files,
+                                   deleted_files))
         proc = subprocess.run(["sh", script_path], cwd=repo, capture_output=True, text=True, errors="replace")
         checks_text = proc.stdout + (f"\n{proc.stderr}" if proc.stderr else "")
     passed = checks_text_passed(checks_text)
@@ -1944,10 +2000,13 @@ def main() -> None:
     touches_manifests = any(p == "Cargo.toml" or p.endswith("/Cargo.toml") for p in changed_paths)
     exec_prefix = args.exec_prefix or dev_exec(repo)
     rust_files = sorted(p for status, _, p in changed if status[0] != "D" and p.endswith(".rs"))
+    kept_files = sorted(p for status, _, p in changed if status[0] != "D")
+    deleted_files = sorted({old for status, old, _ in changed if status[0] in "DR"})
 
     if args.verify:
         sys.exit(run_verify(repo, state_dir, kind, tree, merge_base, head, exec_prefix,
-                            full_scope, packages, touches_sql, touches_manifests, rust_files, args.no_cache))
+                            full_scope, packages, touches_sql, touches_manifests, rust_files, args.no_cache,
+                            kept_files, deleted_files))
 
     label = f"range-{args.range}" if args.range else (branch if branch != "HEAD" else head[:12])
     state = os.path.join(state_dir, safe_name(f"{os.path.basename(repo)}-{label}"))
@@ -1986,6 +2045,10 @@ def main() -> None:
         checks_sql = touches_sql
         checks_manifests = touches_manifests
         checks_rust = rust_files
+    # A repository without Cargo runs its site checks over the whole change, never a fix round's
+    # delta: the verified-checks cache keys on the package scope, which is empty for both, so a
+    # delta's pass would otherwise be reused as the whole change's.
+    checks_files, checks_deleted = kept_files, deleted_files
 
     # a range of commits that aren't checked out can't be tested where they'd run
     testable = include_worktree or head == git(repo, "rev-parse", "HEAD").strip()
@@ -1993,7 +2056,8 @@ def main() -> None:
     checks_verified_at = None
     if exec_prefix and testable:
         write(out, "checks.sh", checks_script(repo, out, number, exec_prefix, scope, packages, checks_sql,
-                                              checks_manifests, args.coverage, checks_rust))
+                                              checks_manifests, args.coverage, checks_rust, checks_files,
+                                              checks_deleted))
         existing_checks_path = os.path.join(out, "checks.txt")
         if resumed and not args.coverage and not args.no_cache:
             existing_checks = read_file(existing_checks_path) or ""
