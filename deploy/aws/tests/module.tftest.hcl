@@ -528,3 +528,62 @@ run "application_targets_match_the_example_and_carry_no_configuration" {
     error_message = "application_targets must carry no environment, secret, tag or external image value"
   }
 }
+
+# The other side of three application_targets branches: a site that sets the scanner's image ID
+# variable itself, a disabled SQS collector, and a pinned ace image that the ECS services run.
+run "application_targets_leave_site_overrides_to_terraform" {
+  command = plan
+
+  variables {
+    name_prefix = "ace-rs-test"
+    image_uris = {
+      ace = "123456789012.dkr.ecr.us-east-2.amazonaws.com/pinned-ace:1"
+    }
+
+    lambda_pools = {
+      parsers  = { memory_mb = 1769, timeout_seconds = 300, batch_size = 10, maximum_concurrency = 50 }
+      yara     = { memory_mb = 2048, timeout_seconds = 300, batch_size = 10, maximum_concurrency = 30 }
+      sandbox  = { memory_mb = 3008, timeout_seconds = 600, batch_size = 1, maximum_concurrency = 20 }
+      lookups  = { memory_mb = 1024, timeout_seconds = 120, batch_size = 10, maximum_concurrency = 40 }
+      actions  = { memory_mb = 1024, timeout_seconds = 120, batch_size = 1, maximum_concurrency = 10 }
+      commands = { memory_mb = 512, timeout_seconds = 120, batch_size = 1, maximum_concurrency = 5 }
+      scanners = {
+        memory_mb           = 3008
+        timeout_seconds     = 900
+        batch_size          = 1
+        maximum_concurrency = 10
+        extra_env           = { ACE_RS_SCANNER_IMAGE_ID = "site-scanner-id" }
+      }
+    }
+
+    collectors = {
+      queued = {
+        enabled       = false
+        sqs_triggered = true
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      output.application_targets.lambda_functions["scanners"].image_id_environment_variable == null &&
+      length([for k, f in output.application_targets.lambda_functions : k if f.image_id_environment_variable != null]) == 0
+    )
+    error_message = "A scanner whose extra_env sets ACE_RS_SCANNER_IMAGE_ID must name no image ID variable"
+  }
+
+  assert {
+    condition     = output.application_targets.lambda_functions["collector-queued"].trigger == { type = "sqs", enabled = false }
+    error_message = "A disabled SQS collector must report its trigger disabled"
+  }
+
+  assert {
+    condition = (
+      alltrue([for s in values(output.application_targets.ecs_services) : s.externally_managed]) &&
+      output.application_targets.images["ace"].externally_managed &&
+      output.application_targets.lambda_functions["scheduler"].externally_managed &&
+      !output.application_targets.lambda_functions["parsers"].externally_managed
+    )
+    error_message = "A pinned ace image must mark the ECS services and the functions that run it externally managed"
+  }
+}
