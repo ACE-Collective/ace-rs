@@ -7,6 +7,7 @@ name = "ace"
 version = "0.1.0"
 dependencies = [
  "ace-app",
+ "ace-core",
  "ace-hunt",
  "ace-mod-archive",
  "ace-mod-brocess",
@@ -37,6 +38,10 @@ dependencies = [
  "ace-mod-xlm",
  "ace-mod-yara",
  "ace-sdk",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "url",
 ]
 
 [[package]]

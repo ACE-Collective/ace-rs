@@ -6,10 +6,11 @@ No GET, background refresh, API decision or automated action counts as an intera
 
 ## Rollout
 
-1. Deploy the new core first. Startup adds the `workspace_metrics` schema and the scheduler's
-   prune permission. An already running older web process can still read and write alerts.
-   Web startup checks the exact migration number, so use a web build with the same migrations
-   as the core when restarting it.
+1. Apply [the database migrations](database-migrations.md) first. With automatic migration
+   enabled, core startup adds the `workspace_metrics` schema and the scheduler's prune
+   permission. An already running older web process can still read and write alerts.
+   Web checks migration history and maintenance on startup. Use a web build with the
+   same migrations as core when restarting it.
 2. If the web and scheduler roles lack inherited access, apply these grants as the owner
    after migration 0118. Migration 0119 adds a nullable timing column. Replace the role names
    with yours. The scheduler needs the grants even with collection off. Its `FOR UPDATE` locks
@@ -30,6 +31,11 @@ No GET, background refresh, API decision or automated action counts as an intera
    GRANT SELECT (token, expires_at), DELETE, UPDATE (expires_at)
        ON workspace_metrics.linkage TO ace_scheduler;
    ```
+
+   Run `ace db verify --json --role web=ace_web --role scheduler=ace_scheduler`
+   with your role names. Include `--role reporting=ace_report` for a separate report
+   reader. Grant that role schema usage and SELECT on the Workspace Analytics
+   columns above. Keep linkage private and grant no writes on events.
 
    Before enabling collection in production, verify a batch in staging under the web role
    and a successful `workspace_metrics_prune` run under the scheduler role. Check that a

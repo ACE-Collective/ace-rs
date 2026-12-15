@@ -169,6 +169,7 @@ async fn serve(app: &App, mode: ServeMode) -> Result<ExitCode> {
     let db = Db::connect(&crate::cli::db_config(db_app, CORE_POOL)?)
         .await
         .context("connecting to Postgres")?;
+    crate::database::startup(&db, mode.runs_core()).await?;
     let cache_dir = std::env::var("ACE_RS_CACHE_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("ace-rs-cache"));
@@ -220,22 +221,6 @@ async fn serve_with(
     web_listener: Option<tokio::net::TcpListener>,
     stop: CancellationToken,
 ) -> Result<ExitCode> {
-    if mode.runs_core() {
-        db.migrate().await.context("migrating")?;
-    } else {
-        // Web mode runs no DDL; verify core has migrated Postgres to this binary's version.
-        let expected = ace_core::db::latest_migration();
-        let found = ace_service::ai::role::schema_version(&db)
-            .await
-            .context("reading the database's migration")?;
-        if found != Some(expected) {
-            anyhow::bail!(
-                "the database is at migration {}, and this binary was built for {expected}: run \
-                 `ace serve --mode core` (or `ace serve`) to migrate it before starting web mode",
-                found.map_or_else(|| "none".to_owned(), |version| version.to_string())
-            );
-        }
-    }
     // the email archive's key stays in this process: workers ask the core to seal and open
     let archive_config = ace_core::email_archive::ArchiveConfig::from_env()
         .map_err(anyhow::Error::msg)

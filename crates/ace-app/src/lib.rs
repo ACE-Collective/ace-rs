@@ -51,6 +51,7 @@ mod alert_automation;
 mod cli;
 pub mod collector;
 mod compare;
+mod database;
 pub mod export;
 pub mod hunt;
 pub mod hunter;
@@ -1111,6 +1112,10 @@ impl App {
 
     /// Runs the `ace` command.
     pub fn ace_main(self) -> ExitCode {
+        // A database job has no observable types file or configuration watcher.
+        if std::env::args_os().nth(1).is_some_and(|arg| arg == "db") {
+            return cli::main(&self);
+        }
         if let Err(code) = self.install_types() {
             return code;
         }

@@ -115,6 +115,12 @@ ace-rs's stack can run on the same machine as ace3's:
 `bin/check-coexistence` checks the Compose file against these rules. PLAN.md's *Running beside
 ace3* has the full list.
 
+### Applying a release's database migrations
+
+Core migrates automatically unless you set `ACE_RS_MIGRATION_MODE=verify`.
+Use [the database migration guide](docs/database-migrations.md) to inspect a
+release, run its migrations separately and verify service permissions.
+
 ### Moving the database to a new major version
 
 The stack's Postgres image (`docker/postgres`) keeps each major version's data in a directory of its

@@ -32,6 +32,8 @@ use uuid::Uuid;
 
 use crate::notify::Notifications;
 
+pub mod schema;
+
 /// The migrations in `crates/ace-core/migrations`, built into the binary.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
@@ -69,12 +71,33 @@ pub enum DbError {
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]
     Migrate(#[from] MigrateError),
+    #[error("database migration failed at {stage}: {source}")]
+    MigrationStage {
+        stage: &'static str,
+        #[source]
+        source: Box<DbError>,
+    },
     /// A row the code can't read, such as an observable type it doesn't know.
     #[error("unreadable row: {0}")]
     Decode(String),
     /// The notification listener couldn't take a subscription (`crate::notify`).
     #[error("the notification listener: {0}")]
     Listener(String),
+}
+
+impl DbError {
+    /// PostgreSQL's error code is safe to report even if the message contains row data.
+    pub fn sqlstate(&self) -> Option<String> {
+        let sql = match self {
+            Self::Sqlx(e)
+            | Self::Migrate(MigrateError::Execute(e) | MigrateError::ExecuteMigration(e, _)) => e,
+            Self::MigrationStage { source, .. } => return source.sqlstate(),
+            _ => return None,
+        };
+        sql.as_database_error()?
+            .code()
+            .map(|code| code.into_owned())
+    }
 }
 
 /// SQLSTATE `serialization_failure`.
@@ -316,17 +339,6 @@ impl Db {
             component: Arc::from(config.component.as_str()),
             begin_drain_timeout,
         })
-    }
-
-    /// Applies the migrations that haven't run. Each runs in its own transaction, so one that
-    /// fails leaves no part of itself behind. Then runs post-migration concurrent backfill and
-    /// index helpers outside a transaction (`cache::ensure_partition_indexes`,
-    /// `queue::ensure_task_depth`) so existing populated tables do not block live writes.
-    pub async fn migrate(&self) -> Result<(), DbError> {
-        MIGRATOR.run(&self.pool).await?;
-        crate::cache::ensure_partition_indexes(self).await?;
-        crate::queue::ensure_task_depth(self).await?;
-        Ok(())
     }
 
     /// The pool, for reads that need no transaction.

@@ -16,6 +16,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect, migrate or verify this build's database schema.
+    #[command(subcommand)]
+    Db(crate::database::Command),
     /// JSON Schemas of the analysis types.
     #[command(subcommand)]
     Schema(crate::schema::SchemaCommand),
@@ -127,6 +130,7 @@ pub(crate) fn run_contained(argv: &[String]) -> u8 {
 /// Why a command can't run as a GUI command: what it needs that a contained process has none of.
 fn refusal(command: &Command) -> (&'static str, &'static str) {
     match command {
+        Command::Db(_) => ("db", "a GUI command has no database credentials"),
         Command::Schema(_) => (
             "schema",
             "it reads and writes files on the node, and a GUI command can open none",
@@ -202,9 +206,15 @@ pub fn main(app: &App) -> ExitCode {
         Command::Signatures(_) => "warn,ace_yara::load=off",
         _ => "warn",
     };
-    let mut telemetry = ace_pool::telemetry::init("ace", default_filter);
+    // Keep driver diagnostics (which can include SQL or row values) out of db job logs.
+    let mut telemetry =
+        std::cell::LazyCell::new(|| ace_pool::telemetry::init("ace", default_filter));
+    if !matches!(cli.command, Command::Db(_)) {
+        std::cell::LazyCell::force(&telemetry);
+    }
 
     let result = match cli.command {
+        Command::Db(command) => return crate::database::run(command),
         Command::Schema(command) => crate::schema::run(app, command),
         Command::Yara(command) => crate::yara::run(command),
         Command::Signatures(command) => crate::signatures::run(app, command),

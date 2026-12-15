@@ -13,7 +13,7 @@
 //!   `ace_service::ai::role`): alerts, events and the search index to read, API keys and grants to
 //!   check, an audit row to insert, the rate limiter's tables to keep. No session, no password hash,
 //!   no email archive, no write to anything else. It never migrates: it refuses a database that isn't
-//!   at the migration this binary was built with, and `ace serve` is what brings one there.
+//!   ready for this build. Run `ace db migrate` before starting the service.
 //! - `ACE_RS_OVERLAY`, an overlay of its own with `ai_api`, `secrets`, `dispositions` and
 //!   `disposition_classification` and no other section, as ace3's container has `etc/saq.ai.yaml`
 //!   alone. With none, or with `ai_api.enabled` false, it serves and every route answers 404 saying
@@ -126,6 +126,7 @@ async fn serve(app: &App) -> Result<ExitCode> {
     let db = Db::connect(&DbConfig::from_env("ace-ai")?)
         .await
         .context("connecting to Postgres")?;
+    crate::database::startup(&db, false).await?;
     let role = ace_service::ai::role::role_privileges(&db)
         .await
         .context("reading what the database role can do")?;
@@ -161,19 +162,6 @@ async fn serve(app: &App) -> Result<ExitCode> {
         "AI API custody checks passed ({} declared read-only credential(s))",
         passed.declared.len()
     );
-
-    // the schema this binary was built for, which only `ace serve` migrates to
-    let expected = ace_core::db::latest_migration();
-    let found = ace_service::ai::role::schema_version(&db)
-        .await
-        .context("reading the database's migration")?;
-    if found != Some(expected) {
-        anyhow::bail!(
-            "the database is at migration {}, and this binary was built for {expected}: `ace serve` \
-             migrates it, and `ace serve-ai` starts after",
-            found.map_or_else(|| "none".to_owned(), |version| version.to_string())
-        );
-    }
 
     match service.ai_surface() {
         Some(surface) => tracing::info!(
