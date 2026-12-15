@@ -2746,3 +2746,115 @@ async fn alert_list_owner_options_failure_logs_actor_and_error_chain() {
         "error chain missing: {line}"
     );
 }
+
+/// Issue #202: Save to Event after a bulk disposition hides when the `event:write` lookup fails,
+/// as it does for a viewer without the grant, but only the failure logs a warning, with the actor,
+/// the permission and the cause. The disposition itself still lands.
+#[tokio::test]
+async fn a_failed_event_write_lookup_hides_save_to_event_and_warns() {
+    // all threads: the handler logs on the server's task; `warned` keeps only lines naming this
+    // test's own user, so another test in the process can't add one
+    let captured = ace_testkit::LogCapture::all_threads();
+    let stack = stack().await;
+    let alice = user(&stack, "alice").await;
+    grant_alert_read(&stack, &alice).await;
+    grant_to(&stack, &alice, "alert", "write").await;
+    let session = session_of(&stack, "alice").await;
+    let denied = list_alert(&stack, "denied", "2026-01-01T10:00:00Z", None).await;
+    let granted = list_alert(&stack, "granted", "2026-01-02T10:00:00Z", None).await;
+    let failing = list_alert(&stack, "failing", "2026-01-03T10:00:00Z", None).await;
+    let dispose = |alert: uuid::Uuid| {
+        stack.confirm_disposition(
+            &session,
+            vec![
+                ("disposition", "SITE_CHECKED".to_owned()),
+                ("next", "/".to_owned()),
+                ("alert", alert.to_string()),
+            ],
+        )
+    };
+    let warned = |logs: &str| -> Vec<String> {
+        logs.lines()
+            .filter(|line| {
+                line.contains("checking event:write failed")
+                    && line.contains(&format!("actor={alice}"))
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+
+    // without event:write the button is hidden and nothing is logged about it
+    captured.clear();
+    let response = dispose(denied).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = response.text().await.expect("a page");
+    assert!(page.contains("1 alert dispositioned"), "{page}");
+    assert!(!page.contains("Save to Event"), "{page}");
+    let logs = captured.text();
+    assert_eq!(
+        warned(&logs),
+        Vec::<String>::new(),
+        "a denied grant is quiet:\n{logs}"
+    );
+
+    // with it, the button shows
+    grant_to(&stack, &alice, "event", "write").await;
+    let page = dispose(granted).await.text().await.expect("a page");
+    assert!(page.contains("1 alert dispositioned"), "{page}");
+    assert!(page.contains("Save to Event"), "{page}");
+
+    // Fail every permission read once `failing` holds SITE_CHECKED, which is only after the
+    // disposition wrote it: `alert:write` is checked before, `event:write` after.
+    sqlx::raw_sql(
+        "CREATE TABLE service.failing_after (id uuid NOT NULL);
+         ALTER TABLE service.group_members RENAME TO group_members_backing;
+         CREATE FUNCTION service.read_group_members()
+         RETURNS SETOF service.group_members_backing
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF EXISTS (SELECT 1 FROM analysis.roots JOIN service.failing_after USING (id)
+                        WHERE disposition = 'SITE_CHECKED') THEN
+                 RAISE EXCEPTION 'simulated permission lookup failure';
+             END IF;
+             RETURN QUERY SELECT * FROM service.group_members_backing;
+         END;
+         $$;
+         CREATE VIEW service.group_members AS SELECT * FROM service.read_group_members();",
+    )
+    .execute(stack.test_db.db().pool())
+    .await
+    .expect("installs the failing group_members view");
+    sqlx::query("INSERT INTO service.failing_after (id) VALUES ($1)")
+        .bind(failing)
+        .execute(stack.test_db.db().pool())
+        .await
+        .expect("names the alert");
+
+    captured.clear();
+    let response = dispose(failing).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let page = response.text().await.expect("a page");
+    assert!(page.contains("1 alert dispositioned"), "{page}");
+    assert!(
+        !page.contains("Save to Event"),
+        "hidden on a failed lookup: {page}"
+    );
+    let disposition: Option<String> =
+        sqlx::query_scalar("SELECT disposition FROM analysis.roots WHERE id = $1")
+            .bind(failing)
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .expect("reads");
+    assert_eq!(disposition.as_deref(), Some("SITE_CHECKED"));
+    let logs = captured.text();
+    let lines = warned(&logs);
+    let [line] = lines.as_slice() else {
+        panic!("one warning for the failed lookup, got:\n{logs}");
+    };
+    assert!(line.contains(" WARN "), "{line}");
+    assert!(line.contains(&format!("actor={alice}")), "{line}");
+    assert!(
+        line.contains("simulated permission lookup failure"),
+        "{line}"
+    );
+}

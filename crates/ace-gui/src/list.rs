@@ -1990,11 +1990,7 @@ pub(crate) async fn bulk_disposition(
             .await;
     let save_to_event = !done.is_empty()
         && gui.service.dispositions().show_save_to_event(&disposition)
-        && gui
-            .service
-            .allowed(&viewer.actor, &ace_service::EVENT_WRITE)
-            .await
-            .unwrap_or(false);
+        && crate::session::holds(&gui, &viewer.actor, &ace_service::EVENT_WRITE).await;
     let status = if done.is_empty() && !failed.is_empty() {
         failure_status
     } else {
