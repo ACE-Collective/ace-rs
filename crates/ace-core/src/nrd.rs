@@ -235,8 +235,16 @@ pub const CLEANUP_BATCH: i64 = 25_000;
 /// past the first [`CLEANUP_BATCH`] rows (~1 MB of heap, ~12k-15k rows per transaction).
 const ABANDON_TID_BLOCK_SLICE: i64 = 128;
 
-/// Maximum bounded delete batches per [`reclaim`] call so each run stays bounded and restartable.
-pub const MAX_CLEANUP_BATCHES: usize = 200;
+/// Maximum bounded delete batches per [`reclaim`] call so each run stays bounded and restartable
+/// while still covering a full ~14M-row generation (800 * 25,000 = 20,000,000 rows).
+pub const MAX_CLEANUP_BATCHES: usize = 800;
+
+/// Wall-clock budget for one [`reclaim`] pass so pre-rebuild or post-run reclamation cannot
+/// consume an entire `nrd_refresh` scheduler or Lambda timeout on a slow database.
+pub const RECLAIM_TIME_BUDGET: Duration = Duration::from_secs(120);
+
+/// Timeout on best-effort generation abandonment when `commit` fails with an error.
+const ABANDON_BEST_EFFORT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a `building` generation may go without a batch heartbeat before [`reclaim`] marks it
 /// `abandoned`. Exceeds `nrd_refresh`'s 25-minute scheduler timeout so live writers are protected.
@@ -526,7 +534,7 @@ impl Rebuild {
         // sub-millisecond. Because `self` is consumed and only `building` generations accept
         // writes, confirming `status = 'building'` under lock in the publish transaction proves
         // no rows were added or removed between this count and publication.
-        let row_count = sqlx::query_scalar!(
+        let row_count = match sqlx::query_scalar!(
             r#"SELECT count(*) AS "count!"
                FROM nrd.generation_domains
                WHERE generation_id = $1"#,
@@ -534,7 +542,13 @@ impl Rebuild {
         )
         .fetch_one(self.db.pool())
         .await
-        .map_err(DbError::from)?;
+        {
+            Ok(count) => count,
+            Err(err) => {
+                abandon_best_effort(&self.db, generation_id).await;
+                return Err(DbError::from(err).into());
+            }
+        };
 
         if let Err(detail) = validate_generation_count(
             row_count,
@@ -550,13 +564,18 @@ impl Rebuild {
             });
         }
 
-        let sources_json: Value =
-            serde_json::to_value(&sources).map_err(|e| DbError::Decode(e.to_string()))?;
+        let sources_json: Value = match serde_json::to_value(&sources) {
+            Ok(value) => value,
+            Err(e) => {
+                abandon_best_effort(&self.db, generation_id).await;
+                return Err(DbError::Decode(e.to_string()).into());
+            }
+        };
         let base_state = self.base_state;
         let config_hash_owned = config_hash.to_owned();
 
         let publish_started = Instant::now();
-        let outcome = self
+        let outcome = match self
             .db
             .transaction(Isolation::ReadCommitted, |tx| {
                 let config_hash = config_hash_owned.clone();
@@ -707,7 +726,18 @@ impl Rebuild {
                     Ok::<_, RebuildError>(PublishOutcome::Published(refreshed))
                 })
             })
-            .await?;
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                // `mark_abandoned` filters `AND status = 'building'`, so it is a safe no-op if a
+                // network drop occurred after the server already committed the publication.
+                if !matches!(err, RebuildError::NotBuilding { .. }) {
+                    abandon_best_effort(&self.db, generation_id).await;
+                }
+                return Err(err);
+            }
+        };
 
         match outcome {
             PublishOutcome::Published(refreshed) => {
@@ -848,21 +878,43 @@ async fn mark_abandoned(db: &Db, generation_id: i64) -> Result<(), DbError> {
 }
 
 async fn abandon_best_effort(db: &Db, generation_id: i64) {
-    if let Err(err) = mark_abandoned(db, generation_id).await {
-        tracing::warn!(
-            generation_id,
-            error = %format!("{err:#}"),
-            "failed to mark rejected NRD generation abandoned"
-        );
+    match tokio::time::timeout(
+        ABANDON_BEST_EFFORT_TIMEOUT,
+        mark_abandoned(db, generation_id),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(
+                generation_id,
+                error = %format!("{err:#}"),
+                "failed to mark rejected NRD generation abandoned"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                generation_id,
+                timeout_secs = ABANDON_BEST_EFFORT_TIMEOUT.as_secs(),
+                "timed out marking rejected NRD generation abandoned"
+            );
+        }
     }
 }
 
 // ---- bounded, restartable reclamation ----
 
 /// Reclaims retired and abandoned generations in bounded short transactions using the default
-/// batch size, batch cap, and stale-writer threshold.
+/// batch size, batch cap, wall-clock budget, and stale-writer threshold.
 pub async fn reclaim(db: &Db) -> Result<ReclaimReport, DbError> {
-    reclaim_with(db, CLEANUP_BATCH, MAX_CLEANUP_BATCHES, STALE_GENERATION_AGE).await
+    reclaim_with_budget(
+        db,
+        CLEANUP_BATCH,
+        MAX_CLEANUP_BATCHES,
+        STALE_GENERATION_AGE,
+        Some(RECLAIM_TIME_BUDGET),
+    )
+    .await
 }
 
 /// Reclaims retired and abandoned generations in bounded short transactions, first marking any
@@ -877,6 +929,19 @@ pub async fn reclaim_with(
     max_batches: usize,
     stale_after: Duration,
 ) -> Result<ReclaimReport, DbError> {
+    reclaim_with_budget(db, batch_size, max_batches, stale_after, None).await
+}
+
+/// Like [`reclaim_with`], additionally capping total wall time spent in the delete loop to
+/// `max_duration` when `Some`.
+pub async fn reclaim_with_budget(
+    db: &Db,
+    batch_size: i64,
+    max_batches: usize,
+    stale_after: Duration,
+    max_duration: Option<Duration>,
+) -> Result<ReclaimReport, DbError> {
+    let pass_started = Instant::now();
     let batch_size = batch_size.max(1);
     let mut report = ReclaimReport::default();
 
@@ -903,8 +968,15 @@ pub async fn reclaim_with(
         started: Instant,
     }
     let mut per_gen: BTreeMap<i64, GenAccum> = BTreeMap::new();
+    let mut budget_hit = false;
 
     for _ in 0..max_batches {
+        if let Some(limit) = max_duration
+            && pass_started.elapsed() >= limit
+        {
+            budget_hit = true;
+            break;
+        }
         let batch_started = Instant::now();
         let step = match reclaim_one_batch(db, batch_size).await {
             Ok(Some(step)) => step,
@@ -939,7 +1011,7 @@ pub async fn reclaim_with(
         }
     }
 
-    if report.batches as usize >= max_batches {
+    if budget_hit || report.batches as usize >= max_batches {
         report.more = has_pending_cleanup(db).await?;
     }
 

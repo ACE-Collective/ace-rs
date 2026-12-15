@@ -1159,3 +1159,32 @@ async fn nrd_abandon_multi_batch_discards_all_attempt_rows_and_preserves_prior_f
     assert_eq!(state.row_count, 500);
     assert_eq!(nrd::domains(db).await.expect("reads domains"), feed1);
 }
+
+/// Default reclamation capacity covers a ~14M-row list in one pass and `reclaim_with_budget`
+/// stops cleanly when its wall-clock budget is exhausted, setting `more = true`.
+#[tokio::test]
+async fn nrd_reclaim_respects_wall_clock_budget_and_default_capacity() {
+    assert!(
+        (nrd::MAX_CLEANUP_BATCHES as u64) * (nrd::CLEANUP_BATCH as u64) >= 14_000_000,
+        "one default reclaim pass must cover a ~14M-row generation"
+    );
+
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let mut abandoned = Rebuild::begin(db).await.expect("begins abandoned");
+    let gen_id = abandoned.generation_id();
+    abandoned
+        .add(&["budget-1.example".to_owned(), "budget-2.example".to_owned()])
+        .await
+        .expect("adds rows");
+    abandoned.abort().await.expect("aborts");
+
+    let zero_budget =
+        nrd::reclaim_with_budget(db, 1, 10, STALE_GENERATION_AGE, Some(Duration::ZERO))
+            .await
+            .expect("zero-budget pass succeeds");
+    assert_eq!(zero_budget.batches, 0);
+    assert_eq!(zero_budget.rows_deleted, 0);
+    assert!(zero_budget.more, "remaining rows must set more = true");
+    assert_eq!(generation_row_count(db, gen_id).await, 2);
+}

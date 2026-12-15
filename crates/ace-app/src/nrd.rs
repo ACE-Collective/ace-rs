@@ -227,6 +227,10 @@ impl Refresher {
     ) -> Result<Refreshed, String> {
         tracing::info!(reason, "NRD refresh triggered");
         let started = std::time::Instant::now();
+        // Reclaim stale or abandoned generations from earlier failed or timed-out ticks before
+        // allocating a new generation so repeated failures cannot accumulate generations unbounded.
+        // Bounded by MAX_CLEANUP_BATCHES and RECLAIM_TIME_BUDGET inside ace_core::nrd::reclaim.
+        let (pre_reclaimed, _) = reclaim_after_run(service, actor, None).await;
         let mut rebuild = service
             .nrd_rebuild(actor)
             .await
@@ -263,14 +267,22 @@ impl Refresher {
                 }
                 Err(err) => {
                     abort_rebuild(rebuild).await;
+                    // Best-effort reclaim of the just-abandoned generation; reclaim_after_run
+                    // already logs any cleanup error at ERROR, and the ingest error wins.
+                    let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
                     return Err(err);
                 }
             }
         }
-        let state = rebuild
-            .commit(config_hash, sources)
-            .await
-            .map_err(|e| format!("recording the list: {e}"))?;
+        let state = match rebuild.commit(config_hash, sources).await {
+            Ok(state) => state,
+            Err(e) => {
+                // Best-effort reclaim of the generation commit marked abandoned; reclaim_after_run
+                // already logs any cleanup error at ERROR, and the commit error wins.
+                let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
+                return Err(format!("recording the list: {e}"));
+            }
+        };
         tracing::info!(
             generation_id,
             row_count = state.row_count,
@@ -278,8 +290,9 @@ impl Refresher {
             duration_ms = started.elapsed().as_millis() as u64,
             "NRD refresh completed"
         );
-        let (reclaimed, cleanup_error) =
+        let (post_reclaimed, cleanup_error) =
             reclaim_after_run(service, actor, Some(generation_id)).await;
+        let reclaimed = merge_reclaim_reports(pre_reclaimed, post_reclaimed);
         Ok(Refreshed::Rebuilt {
             reason,
             generation_id,
@@ -446,6 +459,25 @@ async fn abort_rebuild(rebuild: Rebuild) {
     }
 }
 
+/// Combines a pre-rebuild reclamation report with a post-publish reclamation report so the run's
+/// summary reflects every generation reclaimed during the tick.
+fn merge_reclaim_reports(
+    pre: Option<ReclaimReport>,
+    post: Option<ReclaimReport>,
+) -> Option<ReclaimReport> {
+    match (pre, post) {
+        (None, other) | (other, None) => other,
+        (Some(mut first), Some(second)) => {
+            first.stale_abandoned.extend(second.stale_abandoned);
+            first.generations.extend(second.generations);
+            first.rows_deleted += second.rows_deleted;
+            first.batches += second.batches;
+            first.more = second.more;
+            Some(first)
+        }
+    }
+}
+
 /// Runs bounded reclamation of retired and abandoned generations outside publication, logging any
 /// error at ERROR so operators see cleanup failures without undoing a published generation.
 async fn reclaim_after_run(
@@ -453,6 +485,7 @@ async fn reclaim_after_run(
     actor: &Actor,
     generation_id: Option<i64>,
 ) -> (Option<ReclaimReport>, Option<String>) {
+    // Bounded by MAX_CLEANUP_BATCHES, RECLAIM_TIME_BUDGET, and Postgres statement_timeout.
     match service.nrd_reclaim(actor).await {
         Ok(report) => (Some(report), None),
         Err(err) => {

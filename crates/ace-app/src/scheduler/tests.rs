@@ -2988,6 +2988,159 @@ async fn nrd_refresh_reports_cleanup_failure_and_resumes_on_unchanged_run() {
     assert_eq!(gen1_rows, 0);
 }
 
+/// Repeated failed or timed-out rebuilds do not accumulate generations: pre-rebuild reclamation
+/// cleans stale timed-out generations before allocating a new one, and both ingest DB errors and
+/// commit DB errors mark their unpublished generation abandoned and reclaim its rows immediately.
+#[tokio::test]
+async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failures() {
+    let fixture = Fixture::new().await;
+    let (base, feeds, _) = feed_server(false).await;
+    let refresher = crate::nrd::Refresher::new(&ace_sdk::NrdSection::default())
+        .expect("a client")
+        .without_backoff();
+    serve_feed(&feeds, "/first.txt", "first.txt", Some("\"v1\""), None);
+    let section = nrd_section(&base, &[("/first.txt", &[])]);
+
+    let initial = refresher
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
+        .await
+        .expect("initial build succeeds");
+    let crate::nrd::Refreshed::Rebuilt {
+        generation_id: live_gen,
+        ..
+    } = initial
+    else {
+        panic!("expected Rebuilt, got {initial:?}");
+    };
+
+    // Simulate a timed-out rebuild left in `building` past STALE_GENERATION_AGE.
+    let mut timed_out = ace_core::nrd::Rebuild::begin(fixture.db())
+        .await
+        .expect("begins timed-out gen");
+    let timed_out_gen = timed_out.generation_id();
+    timed_out
+        .add(&["timed-out-1.example".to_owned(), "timed-out-2.example".to_owned()])
+        .await
+        .expect("adds timed-out rows");
+    drop(timed_out);
+    sqlx::query("UPDATE nrd.generations SET updated_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(timed_out_gen)
+        .execute(fixture.db().pool())
+        .await
+        .expect("backdates timed-out generation");
+
+    // 1. Trigger a DB error during ingest on the next rebuild (after feeding 1st URL, fail 2nd).
+    serve_feed(&feeds, "/second.txt", "changed.txt", Some("\"v2\""), None);
+    let two_feeds = nrd_section(&base, &[("/first.txt", &[]), ("/second.txt", &[])]);
+    sqlx::raw_sql(
+        r#"CREATE TABLE public.nrd_fail_second_insert (calls integer NOT NULL DEFAULT 0);
+           INSERT INTO public.nrd_fail_second_insert VALUES (0);
+           CREATE FUNCTION public.nrd_fail_second_insert_fn() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           DECLARE
+               n integer;
+           BEGIN
+               UPDATE public.nrd_fail_second_insert SET calls = calls + 1 RETURNING calls INTO n;
+               IF n = 2 THEN
+                   RAISE EXCEPTION 'simulated ingest db error';
+               END IF;
+               RETURN NULL;
+           END;
+           $$;
+           CREATE TRIGGER nrd_fail_second_insert
+           BEFORE INSERT ON nrd.generation_domains
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_fail_second_insert_fn();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs ingest failure trigger");
+
+    let ingest_err = refresher
+        .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
+        .await
+        .expect_err("ingest DB failure must fail refresh");
+    assert!(
+        ingest_err.contains("simulated ingest db error"),
+        "{ingest_err}"
+    );
+
+    // Both the earlier timed-out generation and the ingest-failed generation must be abandoned and
+    // cleaned (zero uncleaned non-live generations and zero rows outside live_gen).
+    let uncleaned_non_live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nrd.generations WHERE id <> $1 AND cleaned_at IS NULL",
+    )
+    .bind(live_gen)
+    .fetch_one(fixture.db().pool())
+    .await
+    .expect("counts uncleaned non-live generations");
+    assert_eq!(
+        uncleaned_non_live, 0,
+        "timed-out and ingest-failed generations must both be reclaimed"
+    );
+    let non_live_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1",
+    )
+    .bind(live_gen)
+    .fetch_one(fixture.db().pool())
+    .await
+    .expect("counts non-live rows");
+    assert_eq!(non_live_rows, 0);
+
+    // 2. Drop ingest trigger and fail `rebuild.commit` with a DB error on `UPDATE nrd.state`.
+    sqlx::raw_sql(
+        r#"DROP TRIGGER nrd_fail_second_insert ON nrd.generation_domains;
+           CREATE FUNCTION public.nrd_fail_state_update_fn() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'simulated commit db error';
+           END;
+           $$;
+           CREATE TRIGGER nrd_fail_state_update
+           BEFORE UPDATE ON nrd.state
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_fail_state_update_fn();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs commit failure trigger");
+
+    let commit_err = refresher
+        .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
+        .await
+        .expect_err("commit DB failure must fail refresh");
+    assert!(
+        commit_err.contains("simulated commit db error"),
+        "{commit_err}"
+    );
+
+    let uncleaned_after_commit_err: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nrd.generations WHERE id <> $1 AND cleaned_at IS NULL",
+    )
+    .bind(live_gen)
+    .fetch_one(fixture.db().pool())
+    .await
+    .expect("counts uncleaned after commit error");
+    assert_eq!(
+        uncleaned_after_commit_err, 0,
+        "commit-failed generation must be marked abandoned and reclaimed immediately"
+    );
+    let non_live_rows_after_commit: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1",
+    )
+    .bind(live_gen)
+    .fetch_one(fixture.db().pool())
+    .await
+    .expect("counts non-live rows after commit error");
+    assert_eq!(non_live_rows_after_commit, 0);
+    assert_eq!(
+        ace_core::nrd::active_generation(fixture.db())
+            .await
+            .expect("active intact"),
+        Some(live_gen)
+    );
+}
+
 /// A root in `mode`, with a pass in progress or not.
 async fn root(db: &Db, mode: &str, in_progress: bool) -> uuid::Uuid {
     let id = uuid::Uuid::new_v4();
