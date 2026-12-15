@@ -3167,6 +3167,127 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
     );
 }
 
+/// Running `nrd_refresh` through the scheduler records cleanup failures in `scheduler.runs`
+/// (`outcome = "failed"`, `error`, and `summary.cleanup_error`) while keeping the published
+/// `generation_id`, and records `summary.reclaimed` once cleanup succeeds on the next unchanged run.
+#[tokio::test]
+async fn nrd_refresh_scheduler_records_cleanup_failure_and_reclaim_summary() {
+    let fixture = Fixture::new().await;
+    let (base, feeds, _) = feed_server(false).await;
+    serve_feed(&feeds, "/first.txt", "first.txt", Some("\"v1\""), None);
+    let section = nrd_section(&base, &[("/first.txt", &[])]);
+    let overlay = ace_sdk::Overlay {
+        nrd: section,
+        ..ace_sdk::Overlay::default()
+    };
+    let task = builtin("nrd_refresh");
+
+    let run_nrd = |expected_runs: usize| {
+        let task = task.clone();
+        let overlay = overlay.clone();
+        let fixture = &fixture;
+        async move {
+            make_due(fixture.db(), &task).await;
+            let stop = CancellationToken::new();
+            let running = tokio::spawn(
+                fixture
+                    .scheduler(vec![task], "test/1")
+                    .with_overlay(overlay)
+                    .run(stop.clone()),
+            );
+            let runs = ended_runs(fixture.db(), "nrd_refresh", expected_runs).await;
+            stop.cancel();
+            running.await.expect("the scheduler stops");
+            runs.into_iter().next().expect("latest run")
+        }
+    };
+
+    // Run 1: initial rebuild succeeds and records generation_id without cleanup_error or reclaimed.
+    let run1 = run_nrd(1).await;
+    let gen1 = ace_core::nrd::active_generation(fixture.db())
+        .await
+        .expect("reads active")
+        .expect("gen1 active");
+    assert_eq!(run1.outcome.as_deref(), Some("succeeded"), "{run1:?}");
+    assert_eq!(run1.error, None);
+    let summary1 = run1.summary.expect("run1 summary");
+    assert_eq!(summary1["rebuilt"], json!(true));
+    assert_eq!(summary1["generation_id"], json!(gen1));
+    assert_eq!(summary1["row_count"], json!(11));
+    assert_eq!(summary1.get("cleanup_error"), None);
+    assert_eq!(summary1.get("reclaimed"), None);
+
+    // Run 2: block cleanup DELETE during the second rebuild; publication succeeds while the
+    // scheduler run records outcome="failed", error, generation_id, and summary.cleanup_error.
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION public.nrd_block_cleanup_sched() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'blocked cleanup for scheduler test';
+           END;
+           $$;
+           CREATE TRIGGER nrd_block_cleanup_sched
+           BEFORE DELETE ON nrd.generation_domains
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_block_cleanup_sched();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs cleanup blocker");
+    age_nrd_state(fixture.db(), 25).await;
+    serve_feed(&feeds, "/first.txt", "changed.txt", Some("\"v2\""), None);
+
+    let run2 = run_nrd(2).await;
+    let gen2 = ace_core::nrd::active_generation(fixture.db())
+        .await
+        .expect("reads active")
+        .expect("gen2 active");
+    assert_ne!(gen1, gen2);
+    assert_eq!(run2.outcome.as_deref(), Some("failed"), "{run2:?}");
+    assert!(
+        run2.error
+            .as_deref()
+            .is_some_and(|e| e.contains("blocked cleanup for scheduler test")),
+        "expected cleanup failure in scheduler.runs.error, got: {:?}",
+        run2.error
+    );
+    let summary2 = run2.summary.expect("run2 summary");
+    assert_eq!(summary2["rebuilt"], json!(true));
+    assert_eq!(summary2["generation_id"], json!(gen2));
+    assert_eq!(summary2["row_count"], json!(2));
+    assert!(
+        summary2["cleanup_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("blocked cleanup for scheduler test")),
+        "expected cleanup_error in summary, got: {summary2}"
+    );
+
+    // Run 3: unblock cleanup and run inside check_interval_hours; scheduler records succeeded and
+    // summary.reclaimed with retired gen1 deleted.
+    sqlx::raw_sql("DROP TRIGGER nrd_block_cleanup_sched ON nrd.generation_domains")
+        .execute(fixture.db().pool())
+        .await
+        .expect("drops cleanup blocker");
+
+    let run3 = run_nrd(3).await;
+    assert_eq!(run3.outcome.as_deref(), Some("succeeded"), "{run3:?}");
+    assert_eq!(run3.error, None);
+    let summary3 = run3.summary.expect("run3 summary");
+    assert_eq!(summary3["rebuilt"], json!(false));
+    assert_eq!(summary3["why"], json!("inside check_interval_hours"));
+    assert_eq!(summary3.get("cleanup_error"), None);
+    assert_eq!(summary3["reclaimed"]["rows_deleted"], json!(11));
+    assert_eq!(summary3["reclaimed"]["more"], json!(false));
+    assert_eq!(
+        summary3["reclaimed"]["generations"][0]["generation_id"],
+        json!(gen1)
+    );
+    assert_eq!(
+        summary3["reclaimed"]["generations"][0]["completed"],
+        json!(true)
+    );
+}
+
 /// A root in `mode`, with a pass in progress or not.
 async fn root(db: &Db, mode: &str, in_progress: bool) -> uuid::Uuid {
     let id = uuid::Uuid::new_v4();
