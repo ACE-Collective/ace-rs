@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE nrd.generations\n         SET status = 'abandoned', abandoned_at = now(), updated_at = now()\n         WHERE id = $1 AND status = 'building'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa10c2f8a192fcf3533515585330946dbf652b52d0f5471ac490a2306d1bbd61"
+}

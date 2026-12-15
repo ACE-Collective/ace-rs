@@ -212,13 +212,26 @@ impl Service {
         Ok(ace_core::nrd::state(self.gate.db()).await?)
     }
 
-    /// Starts a rebuild of the newly registered domains list, which lands when it commits. Needs
-    /// `nrd:refresh`. No audit row: the list is a feed's copy, ace3 audits its refresh nowhere, and
-    /// what each rebuild took is in its state and its run's row.
+    /// Starts a rebuild of the newly registered domains list into its own unpublished generation,
+    /// which lands atomically when it commits. Needs `nrd:refresh`. No audit row: the list is a
+    /// feed's copy, ace3 audits its refresh nowhere, and what each rebuild took is in its state
+    /// and its run's row.
     pub async fn nrd_rebuild(&self, actor: &Actor) -> Result<ace_core::nrd::Rebuild, ServiceError> {
         self.gate
             .require(actor, &NRD_REFRESH, "nrd_rebuild")
             .await?;
         Ok(ace_core::nrd::Rebuild::begin(self.gate.db()).await?)
+    }
+
+    /// Reclaims retired and abandoned NRD generations in bounded batches outside publication.
+    /// Needs `nrd:refresh`.
+    pub async fn nrd_reclaim(
+        &self,
+        actor: &Actor,
+    ) -> Result<ace_core::nrd::ReclaimReport, ServiceError> {
+        self.gate
+            .require(actor, &NRD_REFRESH, "nrd_reclaim")
+            .await?;
+        Ok(ace_core::nrd::reclaim(self.gate.db()).await?)
     }
 }

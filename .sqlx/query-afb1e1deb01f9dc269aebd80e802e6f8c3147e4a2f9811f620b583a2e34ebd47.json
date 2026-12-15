@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1\n               FROM nrd.generations g\n               WHERE g.status IN ('retired', 'abandoned')\n                 AND g.cleaned_at IS NULL\n                 AND g.id IS DISTINCT FROM (SELECT active_generation_id FROM nrd.state WHERE id)\n           ) AS \"exists!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "exists!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "afb1e1deb01f9dc269aebd80e802e6f8c3147e4a2f9811f620b583a2e34ebd47"
+}

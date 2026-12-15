@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH deleted AS (\n                       DELETE FROM nrd.generation_domains\n                       WHERE ctid = ANY(ARRAY(\n                           SELECT ctid\n                           FROM nrd.generation_domains\n                           WHERE generation_id = $1 AND domain > $2\n                           ORDER BY domain\n                           LIMIT $3\n                       ))\n                       RETURNING domain\n                   )\n                   SELECT count(*) AS \"deleted!\", max(domain) AS last_domain\n                   FROM deleted",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "deleted!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "last_domain",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "d712344f015cebcfd338d9e666abc167d96733d55082eab3ad51b72c69220932"
+}

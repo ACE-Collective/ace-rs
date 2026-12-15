@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT CASE\n               WHEN active.generation_id IS NOT NULL THEN\n                   EXISTS (\n                       SELECT 1\n                       FROM nrd.generation_domains\n                       WHERE generation_id = active.generation_id\n                         AND domain = ANY($1)\n                   )\n               ELSE\n                   EXISTS (\n                       SELECT 1\n                       FROM nrd.domains\n                       WHERE domain = ANY($1)\n                   )\n           END AS \"listed!\"\n           FROM (\n               SELECT (SELECT active_generation_id FROM nrd.state WHERE id) AS generation_id\n           ) AS active",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "listed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a2b00543310baac07c6e0b659eae63db1cc90f15ebf3ff957ce8cd38bbeb1637"
+}

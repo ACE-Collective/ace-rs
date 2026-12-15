@@ -1,31 +1,18 @@
-//! Integration tests for `ace_core::nrd`.
+//! Integration tests for `ace_core::nrd` generational publication and reclamation (#253).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ace_core::db::{Db, DbError};
-use ace_core::nrd::{self, Rebuild, Source};
+use ace_core::db::Db;
+use ace_core::eligibility::Catalog;
+use ace_core::modes::{AnalysisMode, Modes};
+use ace_core::nrd::{self, Rebuild, RebuildError, STALE_GENERATION_AGE, Source};
+use ace_core::orchestrator::Orchestrator;
 use ace_core::testing::TestDb;
+use ace_results::ObservableKind;
+use ace_sdk::Component;
+use serde_json::json;
 
-const DELETE_LOCK_KEY: i64 = 742_521;
-const INSERT_LOCK_KEY: i64 = 742_522;
-const SHORT_TIMEOUT: Duration = Duration::from_millis(150);
-
-async fn show_statement_timeout(db: &Db) -> String {
-    sqlx::query_scalar("SHOW statement_timeout")
-        .fetch_one(db.pool())
-        .await
-        .expect("reads statement_timeout")
-}
-
-fn sqlstate(err: &DbError) -> Option<String> {
-    match err {
-        DbError::Sqlx(sqlx_err) => sqlx_err
-            .as_database_error()
-            .and_then(|db_err| db_err.code())
-            .map(std::borrow::Cow::into_owned),
-        _ => None,
-    }
-}
+use crate::common::{result, root_with, worker};
 
 fn source(name: &str, etag: &str, row_count: i64) -> Source {
     Source {
@@ -38,447 +25,918 @@ fn source(name: &str, etag: &str, row_count: i64) -> Source {
     }
 }
 
-async fn install_nrd_timeout_probes(db: &Db) {
-    sqlx::raw_sql(
-        r#"CREATE TABLE public.nrd_timeout_probe (
-               id serial PRIMARY KEY,
-               phase text NOT NULL,
-               statement_timeout text NOT NULL
-           );
+fn nrd_cache_orchestrator() -> Orchestrator {
+    let modes = Modes::ace3().with_mode(AnalysisMode {
+        name: "cache_nrd".to_owned(),
+        module_groups: Vec::new(),
+        enabled_modules: vec!["test_cached_nrd".to_owned()],
+        disabled_modules: Vec::new(),
+    });
+    let component = Component {
+        cache_ttl: Some(Duration::from_secs(600)),
+        ..Component::of(ace_sdk::Manifest::lookup::<crate::common::stubs::CachedNrd>())
+    };
+    Orchestrator::new(Catalog::of([component]), modes)
+}
 
-           CREATE FUNCTION public.nrd_before_delete_probe() RETURNS trigger
+async fn start_nrd_root(db: &Db, orchestrator: &Orchestrator, fqdn: &str) -> uuid::Uuid {
+    let (root, _) = root_with(db, "cache_nrd", &[(ObservableKind::Fqdn, fqdn)]).await;
+    let mut tx = db.begin().await.expect("begins start tx");
+    orchestrator
+        .start(&mut tx, root)
+        .await
+        .expect("starts root");
+    tx.commit().await.expect("commits start tx");
+    root
+}
+
+async fn land_cached_nrd(test_db: &TestDb, orchestrator: &Orchestrator, tag: &str) {
+    let w = worker(
+        test_db,
+        "cache_nrd",
+        &["test_cached_nrd"],
+        Duration::from_secs(60),
+    )
+    .await;
+    let task = w.claim().await.expect("claims").expect("a task");
+    let envelope = result(json!({
+        "analysis_type": "qr_code_analysis",
+        "schema_version": 1,
+        "details": {"extracted_text": tag, "inverted": false},
+        "analyzed": {"tags": [tag]},
+    }));
+    let mut tx = test_db.db().begin().await.expect("begins land tx");
+    orchestrator
+        .land_result(&mut tx, &w, &task, &envelope)
+        .await
+        .expect("lands result");
+    tx.commit().await.expect("commits land tx");
+}
+
+async fn cached_hit(db: &Db, root: uuid::Uuid) -> bool {
+    let row: Option<Option<chrono::DateTime<chrono::Utc>>> = sqlx::query_scalar(
+        "SELECT cached_at FROM analysis.results WHERE root_id = $1 AND module = 'test_cached_nrd'",
+    )
+    .bind(root)
+    .fetch_optional(db.pool())
+    .await
+    .expect("queries result");
+    matches!(row, Some(Some(_)))
+}
+
+async fn generation_status(db: &Db, generation_id: i64) -> (String, bool) {
+    let row: (String, bool) =
+        sqlx::query_as("SELECT status, cleaned_at IS NOT NULL FROM nrd.generations WHERE id = $1")
+            .bind(generation_id)
+            .fetch_one(db.pool())
+            .await
+            .expect("reads generation status");
+    row
+}
+
+async fn generation_row_count(db: &Db, generation_id: i64) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id = $1")
+        .bind(generation_id)
+        .fetch_one(db.pool())
+        .await
+        .expect("counts generation rows")
+}
+
+/// Real PostgreSQL connections prove readers see only complete generations: pausing a rebuild
+/// between batches holds no transaction open, never deletes the legacy table or active generation,
+/// leaves membership and answer-based analysis cache keys pinned to the old generation until
+/// publication, and switches atomically on publication for added, removed, and unchanged domains.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nrd_readers_see_only_complete_generations() {
+    let test_db = TestDb::new().await;
+    let writer_db = test_db.db();
+    let reader_config = test_db.config().clone().max_connections(2);
+    let reader_db = Db::connect(&reader_config)
+        .await
+        .expect("connects separate reader pool");
+
+    // Track whether any DELETE ever runs against nrd.domains during generational publication.
+    sqlx::raw_sql(
+        r#"CREATE TABLE public.nrd_legacy_delete_probe (
+               id serial PRIMARY KEY
+           );
+           CREATE FUNCTION public.nrd_record_legacy_delete() RETURNS trigger
            LANGUAGE plpgsql AS $$
            BEGIN
-               INSERT INTO public.nrd_timeout_probe (phase, statement_timeout)
-               VALUES ('delete', current_setting('statement_timeout'));
-               PERFORM pg_advisory_lock_shared(742521);
-               PERFORM pg_advisory_unlock_shared(742521);
+               INSERT INTO public.nrd_legacy_delete_probe DEFAULT VALUES;
                RETURN NULL;
            END;
            $$;
-
-           CREATE TRIGGER nrd_before_delete_probe
+           CREATE TRIGGER nrd_record_legacy_delete
            BEFORE DELETE ON nrd.domains
            FOR EACH STATEMENT
-           EXECUTE FUNCTION public.nrd_before_delete_probe();
+           EXECUTE FUNCTION public.nrd_record_legacy_delete();"#,
+    )
+    .execute(writer_db.pool())
+    .await
+    .expect("installs legacy delete probe");
 
-           CREATE FUNCTION public.nrd_before_insert_probe() RETURNS trigger
-           LANGUAGE plpgsql AS $$
-           BEGIN
-               INSERT INTO public.nrd_timeout_probe (phase, statement_timeout)
-               VALUES ('insert', current_setting('statement_timeout'));
-               PERFORM pg_advisory_lock_shared(742522);
-               PERFORM pg_advisory_unlock_shared(742522);
-               RETURN NULL;
-           END;
-           $$;
+    // Seed generation 1.
+    let mut gen1 = Rebuild::begin(writer_db).await.expect("begins gen 1");
+    let gen1_id = gen1.generation_id();
+    gen1.add(&["unchanged.example".to_owned(), "removed.example".to_owned()])
+        .await
+        .expect("adds gen 1 domains");
+    let state1 = gen1
+        .commit("hash-1", vec![source("feed1.txt", "\"v1\"", 2)])
+        .await
+        .expect("commits gen 1");
+    assert_eq!(state1.row_count, 2);
+    assert_eq!(
+        nrd::active_generation(&reader_db).await.expect("reads ptr"),
+        Some(gen1_id)
+    );
 
-           CREATE TRIGGER nrd_before_insert_probe
-           BEFORE INSERT ON nrd.domains
-           FOR EACH STATEMENT
-           EXECUTE FUNCTION public.nrd_before_insert_probe();"#,
+    // Populate analysis cache entries under generation 1 for unchanged (true), removed (true),
+    // and added-batch1 (false).
+    let orchestrator = nrd_cache_orchestrator();
+    for (fqdn, tag) in [
+        ("unchanged.example", "gen1-unchanged"),
+        ("removed.example", "gen1-removed"),
+        ("added-batch1.example", "gen1-not-listed"),
+    ] {
+        start_nrd_root(&reader_db, &orchestrator, fqdn).await;
+        land_cached_nrd(&test_db, &orchestrator, tag).await;
+    }
+
+    // Start generation 2, write batch 1, and pause between batches.
+    let mut gen2 = Rebuild::begin(writer_db).await.expect("begins gen 2");
+    let gen2_id = gen2.generation_id();
+    assert_ne!(gen2_id, gen1_id);
+    gen2.add(&[
+        "unchanged.example".to_owned(),
+        "added-batch1.example".to_owned(),
+    ])
+    .await
+    .expect("adds batch 1");
+
+    // No transaction may remain open between batches while waiting on network I/O.
+    let idle_in_tx: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE datname = current_database()
+           AND pid <> pg_backend_pid()
+           AND state LIKE 'idle in transaction%'",
+    )
+    .fetch_one(reader_db.pool())
+    .await
+    .expect("checks pg_stat_activity");
+    assert_eq!(
+        idle_in_tx, 0,
+        "rebuild must keep database transactions short between batches"
+    );
+
+    // Separate reader still sees only generation 1 while generation 2 is paused between batches.
+    assert!(
+        nrd::listed(&reader_db, &["unchanged.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert!(
+        nrd::listed(&reader_db, &["removed.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert!(
+        !nrd::listed(&reader_db, &["added-batch1.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert!(
+        !nrd::listed(&reader_db, &["added-batch2.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert_eq!(
+        nrd::domains(&reader_db).await.expect("reads domains"),
+        vec!["removed.example", "unchanged.example"]
+    );
+    assert_eq!(
+        nrd::active_generation(&reader_db).await.expect("reads ptr"),
+        Some(gen1_id)
+    );
+
+    // Cache entries for all three domains still hit while generation 2 is unpublished.
+    for fqdn in [
+        "unchanged.example",
+        "removed.example",
+        "added-batch1.example",
+    ] {
+        let r = start_nrd_root(&reader_db, &orchestrator, fqdn).await;
+        assert!(
+            cached_hit(&reader_db, r).await,
+            "{fqdn} must still hit gen 1 cache before publication"
+        );
+    }
+
+    // Write batch 2 and pause again before publication.
+    gen2.add(&["added-batch2.example".to_owned()])
+        .await
+        .expect("adds batch 2");
+    assert!(
+        !nrd::listed(&reader_db, &["added-batch2.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert_eq!(
+        nrd::domains(&reader_db).await.expect("reads domains"),
+        vec!["removed.example", "unchanged.example"]
+    );
+
+    // Publish generation 2 atomically.
+    let state2 = gen2
+        .commit("hash-2", vec![source("feed1.txt", "\"v2\"", 3)])
+        .await
+        .expect("commits gen 2");
+    assert_eq!(state2.row_count, 3);
+    assert_eq!(
+        nrd::active_generation(&reader_db).await.expect("reads ptr"),
+        Some(gen2_id)
+    );
+    assert_eq!(
+        generation_status(writer_db, gen1_id).await,
+        ("retired".to_owned(), false)
+    );
+    assert_eq!(
+        generation_status(writer_db, gen2_id).await,
+        ("published".to_owned(), false)
+    );
+
+    // Reader immediately sees generation 2 atomically for added, removed, and unchanged domains.
+    assert!(
+        nrd::listed(&reader_db, &["unchanged.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert!(
+        !nrd::listed(&reader_db, &["removed.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert!(
+        nrd::listed(&reader_db, &["added-batch1.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert!(
+        nrd::listed(&reader_db, &["added-batch2.example".to_owned()])
+            .await
+            .expect("reads")
+    );
+    assert_eq!(
+        nrd::domains(&reader_db).await.expect("reads domains"),
+        vec![
+            "added-batch1.example",
+            "added-batch2.example",
+            "unchanged.example",
+        ]
+    );
+
+    // Answer-based cache: unchanged still hits; removed and added miss because their answers changed.
+    let unchanged_root = start_nrd_root(&reader_db, &orchestrator, "unchanged.example").await;
+    assert!(
+        cached_hit(&reader_db, unchanged_root).await,
+        "unchanged domain must keep its cache hit across publication"
+    );
+    let removed_root = start_nrd_root(&reader_db, &orchestrator, "removed.example").await;
+    assert!(
+        !cached_hit(&reader_db, removed_root).await,
+        "removed domain must miss cache after publication"
+    );
+    let added_root = start_nrd_root(&reader_db, &orchestrator, "added-batch1.example").await;
+    assert!(
+        !cached_hit(&reader_db, added_root).await,
+        "newly listed domain must miss cache after publication"
+    );
+
+    // Neither build deleted from legacy nrd.domains, and gen 1 rows remain intact until reclaim.
+    let legacy_deletes: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.nrd_legacy_delete_probe")
+            .fetch_one(reader_db.pool())
+            .await
+            .expect("counts legacy deletes");
+    assert_eq!(
+        legacy_deletes, 0,
+        "generational publication must never DELETE FROM nrd.domains"
+    );
+    assert_eq!(
+        generation_row_count(writer_db, gen1_id).await,
+        2,
+        "publication must not delete retired generation rows inline"
+    );
+
+    reader_db.close().await;
+}
+
+/// Before the first generational publication, readers serve migration 0039's populated legacy
+/// `nrd.domains` table without rewriting it. Publishing generation 1 switches readers atomically
+/// while leaving `nrd.domains` intact, and clearing `active_generation_id` after repopulating
+/// `nrd.domains` demonstrates clean rollback without serving stale legacy data.
+#[tokio::test]
+async fn nrd_legacy_table_cutover_and_rollback() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    // Populate legacy table and legacy state (active_generation_id IS NULL).
+    sqlx::query("INSERT INTO nrd.domains (domain) VALUES ('legacy-a.example'), ('legacy-b.com')")
+        .execute(db.pool())
+        .await
+        .expect("seeds legacy domains");
+    let legacy_sources = vec![source("legacy.txt", "\"v0\"", 2)];
+    sqlx::query(
+        "INSERT INTO nrd.state (id, config_hash, last_refreshed_at, row_count, sources)
+         VALUES (true, 'legacy-hash', now() - interval '25 hours', 2, $1)",
+    )
+    .bind(serde_json::to_value(&legacy_sources).expect("json"))
+    .execute(db.pool())
+    .await
+    .expect("seeds legacy state");
+
+    assert_eq!(nrd::active_generation(db).await.expect("reads ptr"), None);
+    assert!(
+        nrd::listed(db, &["legacy-a.example".to_owned()])
+            .await
+            .expect("reads legacy")
+    );
+    assert!(
+        nrd::answer_for(db.pool(), "https://sub.legacy-b.com/path")
+            .await
+            .expect("answers legacy")
+    );
+    assert_eq!(
+        nrd::domains(db).await.expect("reads legacy domains"),
+        vec!["legacy-a.example", "legacy-b.com"]
+    );
+
+    // Publish first generational list; legacy table is untouched and readers switch immediately.
+    let mut rebuild = Rebuild::begin(db).await.expect("begins gen 1");
+    let gen1_id = rebuild.generation_id();
+    rebuild
+        .add(&["gen1-only.example".to_owned()])
+        .await
+        .expect("adds gen 1");
+    let state = rebuild
+        .commit("gen1-hash", vec![source("feed.txt", "\"v1\"", 1)])
+        .await
+        .expect("commits gen 1");
+    assert_eq!(state.row_count, 1);
+    assert_eq!(
+        nrd::active_generation(db).await.expect("reads ptr"),
+        Some(gen1_id)
+    );
+    assert!(
+        !nrd::listed(db, &["legacy-a.example".to_owned()])
+            .await
+            .expect("reads gen 1")
+    );
+    assert!(
+        nrd::listed(db, &["gen1-only.example".to_owned()])
+            .await
+            .expect("reads gen 1")
+    );
+    assert_eq!(
+        nrd::domains(db).await.expect("reads gen 1 domains"),
+        vec!["gen1-only.example"]
+    );
+    let legacy_count: i64 = sqlx::query_scalar("SELECT count(*) FROM nrd.domains")
+        .fetch_one(db.pool())
+        .await
+        .expect("counts legacy");
+    assert_eq!(
+        legacy_count, 2,
+        "legacy table must not be rewritten or deleted"
+    );
+
+    // Rollback sequence: repopulate nrd.domains while readers stay on gen 1, then clear pointer.
+    sqlx::raw_sql(
+        "TRUNCATE nrd.domains; INSERT INTO nrd.domains (domain) VALUES ('fresh-legacy.example')",
     )
     .execute(db.pool())
     .await
-    .expect("installs NRD timeout probes");
+    .expect("repopulates legacy");
+    assert!(
+        nrd::listed(db, &["gen1-only.example".to_owned()])
+            .await
+            .expect("still on gen 1")
+    );
+    assert!(
+        !nrd::listed(db, &["fresh-legacy.example".to_owned()])
+            .await
+            .expect("still on gen 1")
+    );
+
+    sqlx::query("UPDATE nrd.state SET active_generation_id = NULL WHERE id")
+        .execute(db.pool())
+        .await
+        .expect("clears pointer for rollback");
+    assert!(
+        nrd::listed(db, &["fresh-legacy.example".to_owned()])
+            .await
+            .expect("reads repopulated legacy")
+    );
+    assert!(
+        !nrd::listed(db, &["gen1-only.example".to_owned()])
+            .await
+            .expect("reads repopulated legacy")
+    );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nrd_delete_uses_a_local_deadline() {
+/// Overlapping feeds deduplicate cleanly; discarding a failed stream attempt removes only the
+/// domains unique to that failed attempt without losing domains already loaded from earlier feeds.
+#[tokio::test]
+async fn nrd_overlapping_feeds_partial_attempt_discard_and_backup() {
     let test_db = TestDb::new().await;
-    let admin_db = test_db.db();
+    let db = test_db.db();
 
-    // Seed an initial list so the rebuild clears populated rows.
-    let initial_sources = vec![source("initial.txt", "\"v1\"", 2)];
-    let mut seed = Rebuild::begin(admin_db).await.expect("begins seed rebuild");
-    seed.add(&["old-a.example".to_owned(), "old-b.example".to_owned()])
+    let mut rebuild = Rebuild::begin(db).await.expect("begins initial load");
+    let gen_id = rebuild.generation_id();
+
+    // Feed 1 succeeds with 2 distinct domains.
+    rebuild.attempt().await.expect("starts feed 1");
+    rebuild
+        .add(&["shared.example".to_owned(), "feed1-only.example".to_owned()])
         .await
-        .expect("seeds domains");
-    seed.commit("hash-v1", initial_sources.clone())
-        .await
-        .expect("commits seed rebuild");
+        .expect("adds feed 1");
+    rebuild.keep().await.expect("keeps feed 1");
 
-    install_nrd_timeout_probes(admin_db).await;
-
-    // Single-connection pool with a short session statement_timeout so every rebuild and follow-up
-    // check reuses the exact same Postgres connection.
-    let mut short_config = test_db.config().clone().max_connections(1);
-    short_config.statement_timeout = SHORT_TIMEOUT;
-    let short_db = Db::connect(&short_config)
-        .await
-        .expect("connects short-timeout pool");
-    assert_eq!(show_statement_timeout(&short_db).await, "150ms");
-
-    // 1. Hold the delete lock past the 150ms session timeout. Without a local delete deadline,
-    //    PostgreSQL cancels `DELETE FROM nrd.domains` with SQLSTATE 57014. With the 5min local
-    //    deadline, the delete survives until released, then restores 150ms before ingestion.
-    let mut delete_holder = admin_db.begin().await.expect("begins delete holder");
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(DELETE_LOCK_KEY)
-        .execute(delete_holder.conn())
-        .await
-        .expect("holds delete lock");
-
-    let begin_db = short_db.clone();
-    let begin_task = tokio::spawn(async move { Rebuild::begin(&begin_db).await });
-
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if begin_task.is_finished() {
-            break;
-        }
-        let waited_past_session_timeout: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                 SELECT 1 FROM pg_stat_activity
-                 WHERE datname = current_database()
-                   AND pid <> pg_backend_pid()
-                   AND wait_event_type = 'Lock'
-                   AND query LIKE '%DELETE FROM nrd.domains%'
-                   AND now() - query_start >= interval '350 milliseconds'
-             )",
-        )
-        .fetch_one(admin_db.pool())
-        .await
-        .expect("checks pg_stat_activity");
-        if waited_past_session_timeout {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for DELETE FROM nrd.domains to wait past the 150ms session timeout"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-
-    delete_holder
-        .rollback()
-        .await
-        .expect("releases delete lock");
-
-    let mut rebuild = tokio::time::timeout(Duration::from_secs(30), begin_task)
-        .await
-        .expect("begin task completes within hang guard")
-        .expect("begin task does not panic")
-        .expect("DELETE FROM nrd.domains must survive past the short session timeout");
-
-    let updated_sources = vec![source("updated.txt", "\"v2\"", 3)];
+    // Feed 2 primary partially streams an overlapping domain and a partial-only domain, then fails.
+    rebuild.attempt().await.expect("starts feed 2 primary");
     rebuild
         .add(&[
-            "new-a.example".to_owned(),
-            "new-b.example".to_owned(),
-            "new-c.example".to_owned(),
+            "shared.example".to_owned(),
+            "partial-discarded.example".to_owned(),
         ])
         .await
-        .expect("ingests domains after delete");
+        .expect("adds partial feed 2");
+    rebuild.abandon().await.expect("discards failed attempt");
+
+    assert_eq!(
+        generation_row_count(db, gen_id).await,
+        2,
+        "only feed 1's two rows must remain after abandoning feed 2 primary"
+    );
+
+    // Feed 2 backup succeeds with shared.example and backup-only.example.
+    rebuild.attempt().await.expect("starts feed 2 backup");
+    rebuild
+        .add(&[
+            "shared.example".to_owned(),
+            "backup-only.example".to_owned(),
+        ])
+        .await
+        .expect("adds feed 2 backup");
+    rebuild.keep().await.expect("keeps feed 2 backup");
+
+    let sources = vec![
+        source("feed1.txt", "\"f1\"", 2),
+        Source {
+            url: "https://feeds.example/feed2.txt".to_owned(),
+            fetched_from: "https://feeds.example/feed2-backup.txt".to_owned(),
+            etag: Some("\"b2\"".to_owned()),
+            last_modified: None,
+            content_length: Some(40),
+            row_count: 2,
+        },
+    ];
     let committed = rebuild
-        .commit("hash-v2", updated_sources.clone())
+        .commit("hash-overlap", sources.clone())
         .await
-        .expect("commits rebuild");
-
+        .expect("commits combined feeds");
     assert_eq!(committed.row_count, 3);
-    assert_eq!(committed.config_hash, "hash-v2");
-    assert_eq!(committed.sources, updated_sources);
-
-    let recorded: Vec<(String, String)> =
-        sqlx::query_as("SELECT phase, statement_timeout FROM public.nrd_timeout_probe ORDER BY id")
-            .fetch_all(admin_db.pool())
-            .await
-            .expect("reads timeout probes");
+    assert_eq!(committed.sources, sources);
     assert_eq!(
-        recorded,
+        nrd::domains(db).await.expect("reads domains"),
         vec![
-            ("delete".to_owned(), "5min".to_owned()),
-            ("insert".to_owned(), "150ms".to_owned()),
-        ],
-        "delete must run under 5min and restore the 150ms session timeout before ingestion"
+            "backup-only.example",
+            "feed1-only.example",
+            "shared.example"
+        ]
     );
-    assert_eq!(
-        show_statement_timeout(&short_db).await,
-        "150ms",
-        "the same pooled connection must keep its 150ms timeout after commit"
-    );
-    assert_eq!(
-        nrd::domains(admin_db).await.expect("reads domains"),
-        vec!["new-a.example", "new-b.example", "new-c.example"]
-    );
-
-    // 2. Prove the restored 150ms timeout is enforced during ingestion (Rebuild::add) and that
-    //    rolling back leaves the previous list and connection timeout intact.
-    let mut insert_holder = admin_db.begin().await.expect("begins insert holder");
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(INSERT_LOCK_KEY)
-        .execute(insert_holder.conn())
-        .await
-        .expect("holds insert lock");
-
-    let mut timed_out_rebuild = Rebuild::begin(&short_db)
-        .await
-        .expect("delete completes when unblocked");
-    let ingest_err = tokio::time::timeout(
-        Duration::from_secs(30),
-        timed_out_rebuild.add(&["blocked.example".to_owned()]),
-    )
-    .await
-    .expect("ingest timeout triggers within hang guard")
-    .expect_err("ingestion must time out under the restored 150ms timeout");
-    assert_eq!(
-        sqlstate(&ingest_err).as_deref(),
-        Some("57014"),
-        "expected query_canceled (57014) during ingestion, got {ingest_err:?}"
-    );
-    drop(timed_out_rebuild);
-    insert_holder
-        .rollback()
-        .await
-        .expect("releases insert lock");
-
-    assert_eq!(
-        show_statement_timeout(&short_db).await,
-        "150ms",
-        "the same pooled connection must keep its 150ms timeout after an ingestion rollback"
-    );
-    assert_eq!(
-        nrd::domains(admin_db).await.expect("reads domains"),
-        vec!["new-a.example", "new-b.example", "new-c.example"]
-    );
-    let state = nrd::state(admin_db)
-        .await
-        .expect("reads state")
-        .expect("state present");
-    assert_eq!(state.row_count, 3);
-    assert_eq!(state.config_hash, "hash-v2");
-    assert_eq!(state.sources, updated_sources);
-
-    // 3. Drop a rebuild after deleting and ingesting a partial feed (simulating a later feed
-    //    failing); previous domains, count, and source metadata must remain intact, and the same
-    //    pooled connection must retain 150ms.
-    let mut aborted = Rebuild::begin(&short_db)
-        .await
-        .expect("begins rebuild that will abort");
-    aborted.attempt().await.expect("starts savepoint");
-    aborted
-        .add(&["partial-only.example".to_owned()])
-        .await
-        .expect("adds partial feed");
-    aborted.keep().await.expect("keeps first feed");
-    drop(aborted);
-
-    assert_eq!(
-        show_statement_timeout(&short_db).await,
-        "150ms",
-        "the same pooled connection must keep its 150ms timeout after dropping an uncommitted rebuild"
-    );
-    assert_eq!(
-        nrd::domains(admin_db).await.expect("reads domains"),
-        vec!["new-a.example", "new-b.example", "new-c.example"]
-    );
-    let state = nrd::state(admin_db)
-        .await
-        .expect("reads state")
-        .expect("state present");
-    assert_eq!(state.row_count, 3);
-    assert_eq!(state.config_hash, "hash-v2");
-    assert_eq!(state.sources, updated_sources);
-
-    // 4. Cancel DELETE FROM nrd.domains while blocked inside Rebuild::begin (simulating the 5min
-    //    deadline firing): SQLSTATE 57014 must propagate, the transaction must roll back, the
-    //    previous list must remain intact, and the pooled connection must keep 150ms.
-    let mut cancel_holder = admin_db.begin().await.expect("begins cancel holder");
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(DELETE_LOCK_KEY)
-        .execute(cancel_holder.conn())
-        .await
-        .expect("holds delete lock for cancellation");
-
-    let cancel_db = short_db.clone();
-    let cancel_task = tokio::spawn(async move { Rebuild::begin(&cancel_db).await });
-
-    let cancel_deadline = Instant::now() + Duration::from_secs(30);
-    let delete_pid: i32 = loop {
-        assert!(
-            !cancel_task.is_finished(),
-            "Rebuild::begin exited before blocking on the delete lock"
-        );
-        let pid: Option<i32> = sqlx::query_scalar(
-            "SELECT pid FROM pg_stat_activity
-             WHERE datname = current_database()
-               AND pid <> pg_backend_pid()
-               AND wait_event_type = 'Lock'
-               AND query LIKE '%DELETE FROM nrd.domains%'
-             LIMIT 1",
-        )
-        .fetch_optional(admin_db.pool())
-        .await
-        .expect("finds blocked delete backend");
-        if let Some(pid) = pid {
-            break pid;
-        }
-        assert!(
-            Instant::now() < cancel_deadline,
-            "timed out waiting for DELETE FROM nrd.domains backend to block on lock"
-        );
-        // poll pg_stat_activity until the delete backend blocks on the advisory lock
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-
-    let canceled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
-        .bind(delete_pid)
-        .fetch_one(admin_db.pool())
-        .await
-        .expect("cancels delete backend");
-    assert!(canceled, "pg_cancel_backend must signal the blocked delete");
-
-    let cancel_err = tokio::time::timeout(Duration::from_secs(30), cancel_task)
-        .await
-        .expect("canceled begin completes within hang guard")
-        .expect("canceled begin does not panic")
-        .map(|_| ())
-        .expect_err("canceled DELETE FROM nrd.domains must return an error");
-    assert_eq!(
-        sqlstate(&cancel_err).as_deref(),
-        Some("57014"),
-        "expected query_canceled (57014) when delete is canceled, got {cancel_err:?}"
-    );
-    cancel_holder
-        .rollback()
-        .await
-        .expect("releases cancel lock");
-
-    assert_eq!(
-        show_statement_timeout(&short_db).await,
-        "150ms",
-        "the same pooled connection must keep its 150ms timeout after a canceled delete"
-    );
-    assert_eq!(
-        nrd::domains(admin_db).await.expect("reads domains"),
-        vec!["new-a.example", "new-b.example", "new-c.example"]
-    );
-    let state = nrd::state(admin_db)
-        .await
-        .expect("reads state")
-        .expect("state present");
-    assert_eq!(state.row_count, 3);
-    assert_eq!(state.config_hash, "hash-v2");
-    assert_eq!(state.sources, updated_sources);
-
-    short_db.close().await;
 }
 
+/// Explicit aborts, dropped/cancelled rebuilds, open attempts, and count mismatches all keep the
+/// last published generation and metadata intact.
 #[tokio::test]
-async fn nrd_delete_backend_termination_logs_rollback_failure_and_returns_delete_error() {
+async fn nrd_failure_cancellation_and_validation_preserve_live_generation() {
     let test_db = TestDb::new().await;
-    let admin_db = test_db.db();
+    let db = test_db.db();
 
-    let initial_sources = vec![source("initial.txt", "\"v1\"", 2)];
-    let mut seed = Rebuild::begin(admin_db).await.expect("begins seed rebuild");
-    seed.add(&["old-a.example".to_owned(), "old-b.example".to_owned()])
+    let live_sources = vec![source("live.txt", "\"v1\"", 1)];
+    let mut seed = Rebuild::begin(db).await.expect("begins seed");
+    let live_gen = seed.generation_id();
+    seed.add(&["live.example".to_owned()])
         .await
-        .expect("seeds domains");
-    seed.commit("hash-v1", initial_sources.clone())
+        .expect("adds seed");
+    let live_state = seed
+        .commit("live-hash", live_sources.clone())
         .await
-        .expect("commits seed rebuild");
+        .expect("commits seed");
 
-    install_nrd_timeout_probes(admin_db).await;
-
-    let mut short_config = test_db.config().clone().max_connections(1);
-    short_config.statement_timeout = SHORT_TIMEOUT;
-    let short_db = Db::connect(&short_config)
+    // 1. Explicit abort marks generation abandoned immediately.
+    let mut aborted = Rebuild::begin(db).await.expect("begins abort");
+    let aborted_gen = aborted.generation_id();
+    aborted
+        .add(&["aborted.example".to_owned()])
         .await
-        .expect("connects short-timeout pool");
-    assert_eq!(show_statement_timeout(&short_db).await, "150ms");
+        .expect("adds aborted");
+    aborted.abort().await.expect("aborts");
+    assert_eq!(
+        generation_status(db, aborted_gen).await,
+        ("abandoned".to_owned(), false)
+    );
 
-    let mut holder = admin_db.begin().await.expect("begins delete holder");
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(DELETE_LOCK_KEY)
-        .execute(holder.conn())
+    // 2. Cancellation (dropped without commit/abort) leaves generation building and live list intact.
+    let mut cancelled = Rebuild::begin(db).await.expect("begins cancelled");
+    let cancelled_gen = cancelled.generation_id();
+    cancelled
+        .add(&["cancelled.example".to_owned()])
         .await
-        .expect("holds delete lock");
+        .expect("adds cancelled");
+    drop(cancelled);
+    assert_eq!(
+        generation_status(db, cancelled_gen).await,
+        ("building".to_owned(), false)
+    );
 
-    let terminator_db = admin_db.clone();
-    let terminate_task = tokio::spawn(async move {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let delete_pid: i32 = loop {
-            let pid: Option<i32> = sqlx::query_scalar(
-                "SELECT pid FROM pg_stat_activity
-                 WHERE datname = current_database()
-                   AND pid <> pg_backend_pid()
-                   AND wait_event_type = 'Lock'
-                   AND query LIKE '%DELETE FROM nrd.domains%'
-                 LIMIT 1",
-            )
-            .fetch_optional(terminator_db.pool())
-            .await
-            .expect("finds blocked delete backend");
-            if let Some(pid) = pid {
-                break pid;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for DELETE FROM nrd.domains backend to block on lock"
-            );
-            // poll pg_stat_activity until the delete backend blocks on the advisory lock
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
+    // 3. Uncommitted open attempt is rejected and marked abandoned.
+    let mut open = Rebuild::begin(db).await.expect("begins open");
+    let open_gen = open.generation_id();
+    open.attempt().await.expect("starts attempt");
+    open.add(&["open.example".to_owned()])
+        .await
+        .expect("adds open");
+    let err = open
+        .commit("bad", vec![source("x", "\"1\"", 1)])
+        .await
+        .expect_err("rejects open attempt");
+    assert!(matches!(err, RebuildError::OpenAttempt { .. }), "{err:?}");
+    assert_eq!(
+        generation_status(db, open_gen).await,
+        ("abandoned".to_owned(), false)
+    );
 
-        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
-            .bind(delete_pid)
-            .fetch_one(terminator_db.pool())
-            .await
-            .expect("terminates delete backend");
-        terminated
-    });
+    // 4. Count mismatch against reported source counts is rejected and marked abandoned.
+    let mut bad_count = Rebuild::begin(db).await.expect("begins bad count");
+    let bad_count_gen = bad_count.generation_id();
+    bad_count
+        .add(&["one.example".to_owned()])
+        .await
+        .expect("adds one");
+    let err = bad_count
+        .commit("bad", vec![source("x", "\"1\"", 5)])
+        .await
+        .expect_err("rejects count below source max");
+    assert!(matches!(err, RebuildError::CountMismatch { .. }), "{err:?}");
+    assert_eq!(
+        generation_status(db, bad_count_gen).await,
+        ("abandoned".to_owned(), false)
+    );
 
+    // Live generation and metadata are completely untouched.
+    assert_eq!(
+        nrd::active_generation(db).await.expect("reads ptr"),
+        Some(live_gen)
+    );
+    assert_eq!(
+        nrd::domains(db).await.expect("reads domains"),
+        vec!["live.example"]
+    );
+    assert_eq!(nrd::state(db).await.expect("reads state"), Some(live_state));
+}
+
+/// Competing publishers (both on an empty database and over an existing generation) allow only the
+/// first publisher to advance `nrd.state`; the stale publisher is rejected and marked abandoned.
+#[tokio::test]
+async fn nrd_competing_publishers_reject_stale_commit() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    // Case 1: Two concurrent initial loads from empty DB.
+    let mut first = Rebuild::begin(db).await.expect("begins first");
+    let first_id = first.generation_id();
+    let mut second = Rebuild::begin(db).await.expect("begins second");
+    let second_id = second.generation_id();
+
+    first
+        .add(&["winner1.example".to_owned()])
+        .await
+        .expect("adds first");
+    second
+        .add(&["loser1.example".to_owned()])
+        .await
+        .expect("adds second");
+
+    let won1 = first
+        .commit("hash-w1", vec![source("w1", "\"1\"", 1)])
+        .await
+        .expect("first wins initial publish");
+    let err1 = second
+        .commit("hash-l1", vec![source("l1", "\"1\"", 1)])
+        .await
+        .expect_err("second must be rejected as stale");
+    assert!(
+        matches!(
+            err1,
+            RebuildError::StalePublisher {
+                generation_id,
+                expected: None,
+                current: Some(cur),
+            } if generation_id == second_id && cur == first_id
+        ),
+        "{err1:?}"
+    );
+    assert_eq!(
+        generation_status(db, second_id).await,
+        ("abandoned".to_owned(), false)
+    );
+    assert_eq!(
+        nrd::domains(db).await.expect("reads domains"),
+        vec!["winner1.example"]
+    );
+    assert_eq!(nrd::state(db).await.expect("reads state"), Some(won1));
+
+    // Case 2: Two concurrent rebuilds over published generation first_id.
+    let mut third = Rebuild::begin(db).await.expect("begins third");
+    let third_id = third.generation_id();
+    let mut fourth = Rebuild::begin(db).await.expect("begins fourth");
+    let fourth_id = fourth.generation_id();
+
+    third
+        .add(&["winner2.example".to_owned()])
+        .await
+        .expect("adds third");
+    fourth
+        .add(&["loser2.example".to_owned()])
+        .await
+        .expect("adds fourth");
+
+    let won2 = third
+        .commit("hash-w2", vec![source("w2", "\"2\"", 1)])
+        .await
+        .expect("third wins second publish");
+    let err2 = fourth
+        .commit("hash-l2", vec![source("l2", "\"2\"", 1)])
+        .await
+        .expect_err("fourth must be rejected as stale");
+    assert!(
+        matches!(
+            err2,
+            RebuildError::StalePublisher {
+                generation_id,
+                expected: Some(exp),
+                current: Some(cur),
+            } if generation_id == fourth_id && exp == first_id && cur == third_id
+        ),
+        "{err2:?}"
+    );
+    assert_eq!(
+        generation_status(db, first_id).await,
+        ("retired".to_owned(), false)
+    );
+    assert_eq!(
+        generation_status(db, third_id).await,
+        ("published".to_owned(), false)
+    );
+    assert_eq!(
+        generation_status(db, fourth_id).await,
+        ("abandoned".to_owned(), false)
+    );
+    assert_eq!(
+        nrd::domains(db).await.expect("reads domains"),
+        vec!["winner2.example"]
+    );
+    assert_eq!(nrd::state(db).await.expect("reads state"), Some(won2));
+}
+
+/// Bounded, restartable cleanup deletes retired and stale-abandoned generations in batches,
+/// protects active generations and live writers, rejects late writes to abandoned generations,
+/// logs counts without feed contents, and reports/recovers from mid-cleanup errors.
+#[tokio::test]
+async fn nrd_reclaim_bounded_restartable_protects_live_and_logs_failures() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    // Gen 1 (5 domains) -> retired by Gen 2 (2 domains).
+    let mut g1 = Rebuild::begin(db).await.expect("begins g1");
+    let g1_id = g1.generation_id();
+    g1.add(&[
+        "secret-retired-1.example".to_owned(),
+        "secret-retired-2.example".to_owned(),
+        "secret-retired-3.example".to_owned(),
+        "secret-retired-4.example".to_owned(),
+        "secret-retired-5.example".to_owned(),
+    ])
+    .await
+    .expect("adds g1");
+    g1.commit("h1", vec![source("f1", "\"1\"", 5)])
+        .await
+        .expect("commits g1");
+
+    let mut g2 = Rebuild::begin(db).await.expect("begins g2");
+    let g2_id = g2.generation_id();
+    g2.add(&["active-1.example".to_owned(), "active-2.example".to_owned()])
+        .await
+        .expect("adds g2");
+    g2.commit("h2", vec![source("f2", "\"2\"", 2)])
+        .await
+        .expect("commits g2");
+
+    // Live writer Gen 3 (fresh heartbeat): must be protected.
+    let mut g3 = Rebuild::begin(db).await.expect("begins live g3");
+    let g3_id = g3.generation_id();
+    g3.add(&[
+        "live-writer-1.example".to_owned(),
+        "live-writer-2.example".to_owned(),
+        "live-writer-3.example".to_owned(),
+    ])
+    .await
+    .expect("adds g3");
+
+    // Crashed writer Gen 4 (backdated past STALE_GENERATION_AGE): must be marked abandoned and cleaned.
+    let mut g4 = Rebuild::begin(db).await.expect("begins stale g4");
+    let g4_id = g4.generation_id();
+    g4.add(&[
+        "stale-writer-1.example".to_owned(),
+        "stale-writer-2.example".to_owned(),
+    ])
+    .await
+    .expect("adds g4");
+    sqlx::query("UPDATE nrd.generations SET updated_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(g4_id)
+        .execute(db.pool())
+        .await
+        .expect("backdates stale g4");
+
+    // Pass 1: bounded to 2 batches of 2 rows -> deletes 4 of g1's 5 rows, leaves 1 row + g4 pending.
     let logs = ace_testkit::LogCapture::this_thread();
-    let begin_err = tokio::time::timeout(Duration::from_secs(30), Rebuild::begin(&short_db))
+    let pass1 = nrd::reclaim_with(db, 2, 2, STALE_GENERATION_AGE)
         .await
-        .expect("terminated begin completes within hang guard")
-        .map(|_| ())
-        .expect_err("terminated DELETE FROM nrd.domains must return an error");
-    let logged = logs.text();
+        .expect("pass 1 succeeds");
+    let pass1_logs = logs.text();
     drop(logs);
 
-    let terminated = tokio::time::timeout(Duration::from_secs(30), terminate_task)
-        .await
-        .expect("terminate helper completes within hang guard")
-        .expect("terminate helper does not panic");
-    assert!(
-        terminated,
-        "pg_terminate_backend must signal the blocked delete"
-    );
-
-    holder.rollback().await.expect("releases delete lock");
-
+    assert_eq!(pass1.stale_abandoned, vec![g4_id]);
+    assert_eq!(pass1.rows_deleted, 4);
+    assert_eq!(pass1.batches, 2);
+    assert!(pass1.more, "remaining rows must set more=true");
+    assert_eq!(generation_row_count(db, g1_id).await, 1);
     assert_eq!(
-        sqlstate(&begin_err).as_deref(),
-        Some("57P01"),
-        "expected admin_shutdown (57P01) from terminated delete, got {begin_err:?}"
+        generation_status(db, g1_id).await,
+        ("retired".to_owned(), false)
+    );
+    assert_eq!(
+        generation_status(db, g4_id).await,
+        ("abandoned".to_owned(), false)
+    );
+
+    // Active g2 and live writer g3 are completely untouched.
+    assert_eq!(generation_row_count(db, g2_id).await, 2);
+    assert_eq!(generation_row_count(db, g3_id).await, 3);
+    assert_eq!(
+        generation_status(db, g3_id).await,
+        ("building".to_owned(), false)
+    );
+
+    // Logs carry generation id, counts, and duration, and never log domain names.
+    assert!(
+        pass1_logs.contains("reclaimed NRD generation")
+            && pass1_logs.contains(&format!("generation_id={g1_id}"))
+            && pass1_logs.contains("rows_deleted=4")
+            && pass1_logs.contains("batches=2")
+            && pass1_logs.contains("duration_ms="),
+        "expected structured cleanup log, got:\n{pass1_logs}"
     );
     assert!(
-        logged.lines().any(|line| {
-            line.contains("WARN")
-                && line.contains("rolling back failed NRD rebuild transaction failed")
+        !pass1_logs.contains("secret-retired-") && !pass1_logs.contains("stale-writer-"),
+        "cleanup logs must never contain feed domain contents:\n{pass1_logs}"
+    );
+
+    // Late writer for stale-abandoned g4 is rejected on both add and commit.
+    let late_add = g4
+        .add(&["late.example".to_owned()])
+        .await
+        .expect_err("abandoned generation rejects add");
+    assert!(
+        matches!(late_add, RebuildError::NotBuilding { generation_id, .. } if generation_id == g4_id),
+        "{late_add:?}"
+    );
+    let late_commit = g4
+        .commit("late", vec![source("late", "\"1\"", 2)])
+        .await
+        .expect_err("abandoned generation rejects commit");
+    assert!(
+        matches!(late_commit, RebuildError::NotBuilding { generation_id, .. } if generation_id == g4_id),
+        "{late_commit:?}"
+    );
+
+    // Pass 2: resumes and finishes both g1 and g4 while still protecting g2 and live g3.
+    let pass2 = nrd::reclaim_with(db, 2, 10, STALE_GENERATION_AGE)
+        .await
+        .expect("pass 2 succeeds");
+    assert_eq!(pass2.rows_deleted, 3);
+    assert!(!pass2.more);
+    assert_eq!(generation_row_count(db, g1_id).await, 0);
+    assert_eq!(
+        generation_status(db, g1_id).await,
+        ("retired".to_owned(), true)
+    );
+    assert_eq!(generation_row_count(db, g4_id).await, 0);
+    assert_eq!(
+        generation_status(db, g4_id).await,
+        ("abandoned".to_owned(), true)
+    );
+    assert_eq!(generation_row_count(db, g2_id).await, 2);
+    assert_eq!(generation_row_count(db, g3_id).await, 3);
+
+    // Live writer g3 can still finish and publish normally; g2 becomes retired.
+    g3.commit("h3", vec![source("f3", "\"3\"", 3)])
+        .await
+        .expect("live g3 commits");
+    assert_eq!(
+        generation_status(db, g2_id).await,
+        ("retired".to_owned(), false)
+    );
+
+    // Mid-cleanup failure: fail on the 2nd delete batch of g2, verify ERROR log and restartability.
+    sqlx::raw_sql(
+        r#"CREATE TABLE public.nrd_cleanup_fail_once (
+               calls integer NOT NULL DEFAULT 0
+           );
+           INSERT INTO public.nrd_cleanup_fail_once VALUES (0);
+           CREATE FUNCTION public.nrd_fail_second_delete() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           DECLARE
+               n integer;
+           BEGIN
+               UPDATE public.nrd_cleanup_fail_once SET calls = calls + 1 RETURNING calls INTO n;
+               IF n = 2 THEN
+                   RAISE EXCEPTION 'simulated cleanup interruption';
+               END IF;
+               RETURN NULL;
+           END;
+           $$;
+           CREATE TRIGGER nrd_fail_second_delete
+           BEFORE DELETE ON nrd.generation_domains
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_fail_second_delete();"#,
+    )
+    .execute(db.pool())
+    .await
+    .expect("installs cleanup failure trigger");
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let failed = nrd::reclaim_with(db, 1, 10, STALE_GENERATION_AGE)
+        .await
+        .expect_err("second batch must fail");
+    let fail_logs = logs.text();
+    drop(logs);
+
+    assert!(
+        failed
+            .to_string()
+            .contains("simulated cleanup interruption"),
+        "{failed:?}"
+    );
+    assert!(
+        fail_logs.lines().any(|line| {
+            line.contains("ERROR")
+                && line.contains("reclaiming NRD generation batch failed")
+                && line.contains(&format!("generation_id={g2_id}"))
         }),
-        "expected rollback-failure warning log, got:\n{logged}"
+        "expected ERROR log with generation_id, got:\n{fail_logs}"
+    );
+    // First batch of 1 row committed before the second batch failed.
+    assert_eq!(generation_row_count(db, g2_id).await, 1);
+    assert_eq!(
+        generation_status(db, g2_id).await,
+        ("retired".to_owned(), false)
     );
 
-    assert_eq!(
-        show_statement_timeout(&short_db).await,
-        "150ms",
-        "reconnected 1-connection pool must keep its 150ms timeout"
-    );
-    assert_eq!(
-        nrd::domains(&short_db)
-            .await
-            .expect("reads domains through reconnected pool"),
-        vec!["old-a.example", "old-b.example"]
-    );
-    let state = nrd::state(&short_db)
+    // Drop failing trigger and resume cleanup: remaining row is deleted and generation marked cleaned.
+    sqlx::raw_sql("DROP TRIGGER nrd_fail_second_delete ON nrd.generation_domains")
+        .execute(db.pool())
         .await
-        .expect("reads state through reconnected pool")
-        .expect("state present");
-    assert_eq!(state.row_count, 2);
-    assert_eq!(state.config_hash, "hash-v1");
-    assert_eq!(state.sources, initial_sources);
-
-    short_db.close().await;
+        .expect("drops failure trigger");
+    let resumed = nrd::reclaim_with(db, 1, 10, STALE_GENERATION_AGE)
+        .await
+        .expect("resumed cleanup succeeds");
+    assert_eq!(resumed.rows_deleted, 1);
+    assert!(!resumed.more);
+    assert_eq!(generation_row_count(db, g2_id).await, 0);
+    assert_eq!(
+        generation_status(db, g2_id).await,
+        ("retired".to_owned(), true)
+    );
+    assert_eq!(
+        nrd::domains(db).await.expect("active g3 intact"),
+        vec![
+            "live-writer-1.example",
+            "live-writer-2.example",
+            "live-writer-3.example",
+        ]
+    );
 }

@@ -3091,11 +3091,16 @@ def compare_with_ace3(threshold=False, jobs=None, samples=None):
     # ace3's trees were made against an empty brocess (tools/ace3/trees/brocess.json), and the
     # email logger has recorded this test's email by now
     sql("TRUNCATE brocess.smtplog, brocess.email_thread_message, brocess.email_thread_domain")
-    # and with tools/ace3/trees/nrd.json's newly registered domains, as the core's list
+    # and with tools/ace3/trees/nrd.json's newly registered domains, as the core's published list
     domains = json.loads((TREES / "nrd.json").read_text())["domains"]
-    sql("TRUNCATE nrd.domains; INSERT INTO nrd.domains (domain) VALUES "
-        + ", ".join("('" + d.replace("'", "''") + "')" for d in domains)
-        + " ON CONFLICT DO NOTHING")
+    values = ", ".join("(1, '" + d.replace("'", "''") + "')" for d in domains)
+    sql(
+        "TRUNCATE nrd.state, nrd.generation_domains, nrd.generations, nrd.domains RESTART IDENTITY; "
+        "INSERT INTO nrd.generations (status, published_at) VALUES ('published', now()); "
+        + (f"INSERT INTO nrd.generation_domains (generation_id, domain) VALUES {values} ON CONFLICT DO NOTHING; " if values else "")
+        + f"INSERT INTO nrd.state (id, config_hash, last_refreshed_at, row_count, sources, active_generation_id) "
+        + f"VALUES (true, 'e2e', now(), {len(domains)}, '[]'::jsonb, 1)"
+    )
     # and with tools/ace3/trees' detections, tags and site tags (PLAN.md 7.6)
     problem = give_ace_rs_the_trees_world()
     if problem:

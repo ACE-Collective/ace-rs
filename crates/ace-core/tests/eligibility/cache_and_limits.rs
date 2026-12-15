@@ -485,10 +485,17 @@ async fn a_keyed_read_s_answer_is_in_the_key() {
     let test_db = TestDb::new().await;
     let db = test_db.db();
     let orchestrator = cache_orchestrator(None);
-    sqlx::query("INSERT INTO nrd.domains (domain) VALUES ('new.example')")
-        .execute(db.pool())
+    let mut initial = ace_core::nrd::Rebuild::begin(db)
+        .await
+        .expect("begins initial list");
+    initial
+        .add(&["new.example".to_owned()])
         .await
         .expect("lists it");
+    initial
+        .commit("hash-1", Vec::new())
+        .await
+        .expect("publishes initial list");
     let root = || async {
         root_with(db, "cache_nrd", &[(ObservableKind::Fqdn, "new.example")])
             .await
@@ -511,10 +518,13 @@ async fn a_keyed_read_s_answer_is_in_the_key() {
             .2
             .is_some()
     );
-    sqlx::query("DELETE FROM nrd.domains")
-        .execute(db.pool())
+    let empty = ace_core::nrd::Rebuild::begin(db)
         .await
-        .expect("empties");
+        .expect("begins empty list");
+    empty
+        .commit("hash-2", Vec::new())
+        .await
+        .expect("publishes empty list");
     let third = root().await;
     start(db, &orchestrator, third).await;
     assert_eq!(

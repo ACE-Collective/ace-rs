@@ -149,6 +149,12 @@ async fn every_check_outside_the_gate_logs_the_gates_warn() {
         service.nrd_rebuild(&nobody).await.map(|_| ()),
     ));
     cases.push((
+        "nrd_reclaim",
+        &nobody,
+        "nrd:refresh",
+        service.nrd_reclaim(&nobody).await.map(|_| ()),
+    ));
+    cases.push((
         "collector_state",
         &nobody,
         "alert:create",
