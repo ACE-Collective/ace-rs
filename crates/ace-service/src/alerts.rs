@@ -1557,7 +1557,7 @@ impl Service {
 }
 
 /// Stored pivot links, which the core checked as they landed; a list that doesn't read is none.
-fn links(stored: Value) -> Vec<ace_results::PivotLink> {
+pub(crate) fn links(stored: Value) -> Vec<ace_results::PivotLink> {
     serde_json::from_value(stored).unwrap_or_default()
 }
 

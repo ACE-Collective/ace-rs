@@ -13,6 +13,7 @@ mod ai_tests;
 mod alert_automation_tests;
 mod alert_comment_tests;
 mod alert_observable_tests;
+mod alert_result_tests;
 mod audit;
 mod auth_and_users;
 mod commands_and_graph;

@@ -966,7 +966,48 @@ async fn a_result_s_page_draws_it_with_its_view() {
     assert_eq!(added.status(), StatusCode::OK);
     assert!(added.text().await.expect("branch").contains("192.0.2.10"));
 
-    // No alert:read; no such result, in this alert or at all; and no session.
+    // No alert:read; no such result, in this alert or at all; result on another alert;
+    // non-alert root; and no session.
+    let other_alert = list_alert(&stack, "Other alert", "2026-01-12T10:35:00Z", None).await;
+    let chosen_id: i64 = path
+        .rsplit('/')
+        .next()
+        .expect("result id")
+        .parse()
+        .expect("numeric result id");
+    let unalerted_root = ace_core::tree::NewRoot {
+        description: "Unalerted root".to_owned(),
+        ..ace_core::tree::NewRoot::new("correlation")
+    };
+    {
+        let db = stack.test_db.db();
+        let mut tx = db.begin().await.expect("begins");
+        ace_core::tree::create_root(&mut tx, &unalerted_root)
+            .await
+            .expect("creates unalerted root");
+        let obs = ace_core::tree::upsert_observable(
+            &mut tx,
+            unalerted_root.id,
+            &ace_results::NewObservable::new(ace_results::ObservableKind::Fqdn, "hidden.example"),
+        )
+        .await
+        .expect("adds observable")
+        .id;
+        tx.commit().await.expect("commits");
+        let secret =
+            ace_results::ResultEnvelope::new(ace_results::types::rdap::RdapAnalysis::default())
+                .with_summary("Secret unalerted result")
+                .to_raw()
+                .expect("raw");
+        land(&stack, unalerted_root.id, obs, "rdap_analyzer", &secret).await;
+    }
+    let unalerted_result: i64 =
+        sqlx::query_scalar("SELECT id FROM analysis.results WHERE root_id = $1")
+            .bind(unalerted_root.id)
+            .fetch_one(stack.test_db.db().pool())
+            .await
+            .expect("unalerted result id");
+
     let bob_session = session_of(&stack, "bob").await;
     let refused = stack
         .get(path)
@@ -980,6 +1021,8 @@ async fn a_result_s_page_draws_it_with_its_view() {
         format!("/alerts/{root}/results/999999"),
         format!("/alerts/{root}/results/x"),
         format!("/alerts/{}/results/1", uuid::Uuid::nil()),
+        format!("/alerts/{other_alert}/results/{chosen_id}"),
+        format!("/alerts/{}/results/{unalerted_result}", unalerted_root.id),
     ] {
         let response = stack
             .get(&missing)
@@ -988,9 +1031,483 @@ async fn a_result_s_page_draws_it_with_its_view() {
             .await
             .expect("answered");
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
+        let body = response.text().await.expect("404 body");
+        assert!(!body.contains("192.0.2.10"), "{missing}: {body}");
+        assert!(
+            !body.contains("Secret unalerted result"),
+            "{missing}: {body}"
+        );
     }
     let anonymous = stack.get(path).send().await.expect("answered");
     assert_eq!(anonymous.status(), StatusCode::SEE_OTHER);
+}
+
+/// Issue #226: opening one result in Classic or Workbench reads only that result's row and
+/// visible additions without fetching unrelated results' details on the same alert, while keeping
+/// the rendered view, repeated-path additions, cache controls, missing-result responses, and the
+/// Triage inspector tree working.
+#[tokio::test]
+async fn opening_one_result_in_classic_or_workbench_reads_only_its_details() {
+    let test_db = TestDb::new().await;
+    let single_db = ace_core::Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("single-connection db");
+    let overlay = ace_sdk::Overlay::from_yaml(
+        "gui:\n  workspaces:\n    default: classic\n    enabled: [classic, workbench, triage]\n    \
+         trials:\n      workbench: {stage: stable}\n      triage: {stage: stable}\n",
+    )
+    .expect("workspace overlay");
+    let workspaces = ace_gui::workspace::Workspace::configured(
+        &overlay.gui.workspaces,
+        ace_gui::workspace::REGISTERED,
+    );
+    let orchestrator = Orchestrator::new(Catalog::new(vec![]), Modes::ace3());
+    let service = workspaces.configure(Service::new(single_db.clone(), orchestrator));
+    let gui = Gui::with_limits(service.clone(), Transport::Plain, LiveLimits::default())
+        .with_workspace(workspaces);
+    let (url, task) = serve_gui(&gui).await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client");
+    let stack = Stack {
+        test_db,
+        service,
+        gui,
+        url,
+        http,
+        task,
+    };
+
+    let reader = user(&stack, "alice").await;
+    grant_alert_read(&stack, &reader).await;
+    let operator = user(&stack, "carol").await;
+    grant_to(&stack, &operator, "alert", "read").await;
+    grant_to(&stack, &operator, "cache", "write").await;
+    let nobody = user(&stack, "bob").await;
+    let _ = nobody;
+
+    let alice_session = session_of(&stack, "alice").await;
+    let carol_session = session_of(&stack, "carol").await;
+    let bob_session = session_of(&stack, "bob").await;
+
+    let pool = single_db.pool();
+    let root = ace_core::tree::NewRoot {
+        description: "Scoped <result> alert".to_owned(),
+        ..ace_core::tree::NewRoot::new("correlation")
+    };
+    let mut tx = single_db.begin().await.expect("begins");
+    ace_core::tree::create_root(&mut tx, &root)
+        .await
+        .expect("creates root");
+    tx.commit().await.expect("commits");
+    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+        .bind(root.id)
+        .execute(pool)
+        .await
+        .expect("marks alerted");
+
+    // Selected observable and chosen result (small, cached).
+    let chosen_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, display_type)
+         VALUES ($1, 'fqdn', 'chosen.example.com', 'Target Domain')
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("chosen observable");
+
+    let chosen_details = serde_json::json!({
+        "aliaslist": [],
+        "all_resolutions": ["192.0.2.55"],
+        "ip_address": "192.0.2.55",
+        "mx": [],
+        "resolution_count": 1,
+        "status": "ok",
+        "wildcard_dns": false
+    });
+    let chosen_result: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, tags, details, cached_at)
+         VALUES ($1, $2, 'dns_analyzer', 'fqdn_analysis', 1, 'DNS lookup for chosen', ARRAY['resolved'], $3, now() - interval '10 minutes')
+         RETURNING id",
+    )
+    .bind(root.id)
+    .bind(chosen_obs)
+    .bind(&chosen_details)
+    .fetch_one(pool)
+    .await
+    .expect("chosen result");
+
+    // Additions with repeated file paths, another observable between repeats, an ignored edge,
+    // and an ignored observable.
+    let file_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, tags)
+         VALUES ($1, 'file', repeat('a', 64), ARRAY['payload'])
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("file observable");
+    sqlx::query(
+        "INSERT INTO analysis.files (root_id, observable_id, path, analyzed, depth)
+         VALUES ($1, $2, 'z_unselected.bin', false, 0),
+                ($1, $2, 'a_analyzed.bin', true, 1)",
+    )
+    .bind(root.id)
+    .bind(file_obs)
+    .execute(pool)
+    .await
+    .expect("file paths");
+
+    let ip_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, display_type, tags)
+         VALUES ($1, 'ip', '192.0.2.55', 'Source IP', ARRAY['external'])
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("ip observable");
+
+    let ignored_edge_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         VALUES ($1, 'fqdn', 'ignored-edge.example')
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("ignored edge observable");
+
+    let ignored_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, ignored)
+         VALUES ($1, 'fqdn', 'ignored-obs.example', true)
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("ignored observable");
+
+    // Repeated path on file_obs (before and after ip_obs), plus ignored edge and ignored obs.
+    sqlx::query(
+        "INSERT INTO analysis.result_additions (root_id, result_id, observable_id, path, ignored)
+         VALUES ($1, $2, $3, 'first/copy.bin', false),
+                ($1, $2, $4, NULL, false),
+                ($1, $2, $3, 'second/copy.bin', false),
+                ($1, $2, $5, NULL, true),
+                ($1, $2, $6, NULL, false)",
+    )
+    .bind(root.id)
+    .bind(chosen_result)
+    .bind(file_obs)
+    .bind(ip_obs)
+    .bind(ignored_edge_obs)
+    .bind(ignored_obs)
+    .execute(pool)
+    .await
+    .expect("result additions");
+
+    // Unrelated large (TOASTed, incompressible) results: one on the same observable and 200 on
+    // other observables in the same alert so `analysis.results` spans multiple heap pages and
+    // stores unrelated `details` out-of-line in TOAST.
+    let mut varied = String::with_capacity(8192);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for _ in 0..512 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        use std::fmt::Write as _;
+        write!(varied, "{state:016x}").expect("writes hex");
+    }
+    let huge_details = serde_json::json!({ "blob": varied });
+    sqlx::query(
+        "INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, details)
+         VALUES ($1, $2, 'sibling_heavy', 'site_heavy', 1, 'Heavy sibling', $3)",
+    )
+    .bind(root.id)
+    .bind(chosen_obs)
+    .bind(&huge_details)
+    .execute(pool)
+    .await
+    .expect("sibling heavy result");
+
+    sqlx::query(
+        "WITH obs AS (
+             INSERT INTO analysis.observables (root_id, type, value)
+             SELECT $1, 'fqdn', 'unrelated-' || i || '.example'
+             FROM generate_series(1, 200) AS i
+             RETURNING id
+         )
+         INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, details)
+         SELECT $1, obs.id, 'heavy_module', 'site_heavy', 1, 'Heavy unrelated', $2
+         FROM obs",
+    )
+    .bind(root.id)
+    .bind(&huge_details)
+    .execute(pool)
+    .await
+    .expect("unrelated heavy results");
+
+    sqlx::query(
+        "ANALYZE analysis.results, analysis.observables, analysis.result_additions, analysis.files",
+    )
+    .execute(pool)
+    .await
+    .expect("analyzes tables");
+
+    // Disable seqscan on this single pooled connection so the count reflects the index lookup the
+    // query permits rather than Postgres's small-table seqscan shortcut (as root_plans.rs does).
+    sqlx::query("SET enable_seqscan = off")
+        .execute(pool)
+        .await
+        .expect("disables seqscan");
+
+    let read_result_stats = || {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.expect("acquires");
+            sqlx::query("SELECT pg_stat_force_next_flush()")
+                .execute(&mut *conn)
+                .await
+                .expect("flushes stats");
+            sqlx::query("SELECT pg_stat_clear_snapshot()")
+                .execute(&mut *conn)
+                .await
+                .expect("clears snapshot");
+            let tuples: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'results'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads result tuple stats");
+            let toast_blks: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(toast_blks_read, 0) + COALESCE(toast_blks_hit, 0)
+                 FROM pg_statio_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'results'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads result toast stats");
+            (tuples, toast_blks)
+        }
+    };
+
+    let result_path = format!("/alerts/{}/results/{chosen_result}", root.id);
+
+    // Classic: fetches only the 1 chosen result row and 0 TOAST blocks from unrelated results.
+    let (tup_before, toast_before) = read_result_stats().await;
+    let classic = stack
+        .get(&result_path)
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("classic response");
+    assert_eq!(classic.status(), StatusCode::OK);
+    let classic_html = classic.text().await.expect("classic html");
+    let (tup_after, toast_after) = read_result_stats().await;
+    assert_eq!(
+        tup_after - tup_before,
+        1,
+        "Classic result page should fetch only the chosen result row"
+    );
+    assert_eq!(
+        toast_after - toast_before,
+        0,
+        "Classic result page should not touch TOASTed details of unrelated results"
+    );
+
+    // Rendered view, observable label, additions (order, full tree links, deduplication, no ignored),
+    // and no inspector tree.
+    assert_eq!(
+        attribute(&classic_html, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    contains_all(
+        &classic_html,
+        &[
+            "<h1>Scoped &#60;result&#62; alert</h1>",
+            "<b class=\"type\">Target Domain (fqdn)</b> : <span class=\"value\">chosen.example.com</span>",
+            "DNS lookup for chosen",
+            "<tr><th>ip_address</th><td>192.0.2.55</td></tr>",
+            &format!(
+                r#"<li><a href="/alerts/{}?tree=full#o{file_obs}"><b class="type">file</b> : a_analyzed.bin</a> <span class="tag">payload</span></li>"#,
+                root.id
+            ),
+            &format!(
+                r#"<li><a href="/alerts/{}?tree=full#o{ip_obs}"><b class="type">Source IP (ip)</b> : 192.0.2.55</a> <span class="tag">external</span></li>"#,
+                root.id
+            ),
+        ],
+    );
+    assert!(!classic_html.contains("id=\"alert-tree\""));
+    assert!(!classic_html.contains("ignored-edge.example"));
+    assert!(!classic_html.contains("ignored-obs.example"));
+    assert_eq!(classic_html.matches("a_analyzed.bin").count(), 1);
+    let file_pos = classic_html.find("a_analyzed.bin").expect("file addition");
+    let ip_pos = classic_html.find("Source IP (ip)").expect("ip addition");
+    assert!(file_pos < ip_pos, "file addition precedes ip addition");
+    assert!(!classic_html.contains("Invalidate cache"));
+
+    // Cache controls when viewer holds cache:write, plus cache_invalidated notice.
+    let operator_html = stack
+        .get(&format!("{result_path}?cache_invalidated=1"))
+        .header("cookie", cookie(&carol_session))
+        .send()
+        .await
+        .expect("operator response")
+        .text()
+        .await
+        .expect("operator html");
+    contains_all(
+        &operator_html,
+        &[
+            &format!(
+                r#"action="/alerts/{}/results/{chosen_result}/invalidate-cache""#,
+                root.id
+            ),
+            "Invalidate cache",
+            "Invalidated 1 cached entry",
+        ],
+    );
+
+    // Workbench: also fetches only 1 result row and 0 TOAST blocks, and renders missing result page.
+    let (tup_before, toast_before) = read_result_stats().await;
+    let workbench = stack
+        .get(&format!("{result_path}?workspace=workbench"))
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("workbench response");
+    assert_eq!(workbench.status(), StatusCode::OK);
+    let workbench_html = workbench.text().await.expect("workbench html");
+    let (tup_after, toast_after) = read_result_stats().await;
+    assert_eq!(
+        tup_after - tup_before,
+        1,
+        "Workbench result page should fetch only the chosen result row"
+    );
+    assert_eq!(
+        toast_after - toast_before,
+        0,
+        "Workbench result page should not touch TOASTed details of unrelated results"
+    );
+    assert_eq!(
+        attribute(&workbench_html, "data-renderer").as_deref(),
+        Some("workbench")
+    );
+    contains_all(
+        &workbench_html,
+        &["DNS lookup for chosen", "a_analyzed.bin"],
+    );
+    assert!(!workbench_html.contains("id=\"alert-tree\""));
+
+    let workbench_missing = stack
+        .get(&format!(
+            "/alerts/{}/results/999999?workspace=workbench",
+            root.id
+        ))
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("workbench missing");
+    assert_eq!(workbench_missing.status(), StatusCode::NOT_FOUND);
+    assert!(
+        workbench_missing
+            .text()
+            .await
+            .expect("missing html")
+            .contains("result is no longer available")
+    );
+
+    // Triage keeps the inspector tree next to the result (and its full-tree read touches every
+    // result row and TOASTed details, confirming the instrumentation above catches full reads).
+    let (tup_before, toast_before) = read_result_stats().await;
+    let triage = stack
+        .get(&format!("{result_path}?workspace=triage"))
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("triage response");
+    assert_eq!(triage.status(), StatusCode::OK);
+    let triage_html = triage.text().await.expect("triage html");
+    let (tup_after, toast_after) = read_result_stats().await;
+    assert_eq!(tup_after - tup_before, 202);
+    assert!(
+        toast_after - toast_before > 0,
+        "full-tree Triage read should read unrelated TOASTed details"
+    );
+    assert_eq!(
+        attribute(&triage_html, "data-renderer").as_deref(),
+        Some("triage")
+    );
+    contains_all(
+        &triage_html,
+        &[
+            "id=\"alert-tree\"",
+            "DNS lookup for chosen",
+            "a_analyzed.bin",
+        ],
+    );
+
+    // Compare visible additions (link targets, order, labels, tags, deduplication) between the
+    // scoped result page and the full-tree ResultPage::new on the same alert.
+    let tree = stack
+        .service
+        .alert_tree(&reader, root.id)
+        .await
+        .expect("reads full tree");
+    let from_tree = ace_gui::alert::ResultPage::new(
+        Layout::new(
+            "n0nce",
+            Theme::Light,
+            Some("alice".to_owned()),
+            &result_path,
+        ),
+        &tree,
+        chosen_result,
+        &Views::builtin(),
+    )
+    .expect("tree result page");
+    let expected_visible: Vec<_> = from_tree
+        .added
+        .into_iter()
+        .filter(|a| a.anchor != format!("o{ignored_obs}"))
+        .collect();
+    let from_scoped = ace_gui::alert::ResultPage::from_result(
+        Layout::new(
+            "n0nce",
+            Theme::Light,
+            Some("alice".to_owned()),
+            &result_path,
+        ),
+        &stack
+            .service
+            .alert_result(&reader, root.id, chosen_result)
+            .await
+            .expect("reads scoped result"),
+        &Views::builtin(),
+    );
+    assert_eq!(from_scoped.added, expected_visible);
+    assert_eq!(from_scoped.observable_label, from_tree.observable_label);
+    assert_eq!(from_scoped.observable_value, from_tree.observable_value);
+    assert_eq!(from_scoped.alert_title, from_tree.alert_title);
+
+    // Denied access still returns 403.
+    let denied = stack
+        .get(&result_path)
+        .header("cookie", cookie(&bob_session))
+        .send()
+        .await
+        .expect("denied response");
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
 }
 
 /// PLAN.md 7.4's three views draw hostile text escaped: the user's attributes and groups, the
