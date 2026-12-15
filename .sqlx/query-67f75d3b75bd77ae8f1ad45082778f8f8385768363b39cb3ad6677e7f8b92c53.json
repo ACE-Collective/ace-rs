@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM nrd.generation_domains\n                                     WHERE generation_id = $1\n                                       AND attempt_id = $2\n                                       AND ctid >= format('(%s,1)', $3::bigint)::tid\n                                       AND ctid < format('(%s,1)', $4::bigint)::tid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "67f75d3b75bd77ae8f1ad45082778f8f8385768363b39cb3ad6677e7f8b92c53"
+}

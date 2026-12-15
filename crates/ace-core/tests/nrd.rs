@@ -1103,3 +1103,59 @@ async fn nrd_reclaim_persists_cleanup_cursor_across_resumed_passes() {
         Some(g3_id)
     );
 }
+
+/// Discarding a large failed feed attempt past `CLEANUP_BATCH` spans multiple `Tid Range Scan`
+/// slices, deletes every row of the failed attempt (including rows on `max_block`), preserves all
+/// rows from earlier feeds (including overlapping domains), and leaves the generation cleanly
+/// committable.
+#[tokio::test]
+async fn nrd_abandon_multi_batch_discards_all_attempt_rows_and_preserves_prior_feed() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    let mut rebuild = Rebuild::begin(db).await.expect("begins rebuild");
+    let gen_id = rebuild.generation_id();
+
+    // Feed 1 succeeds with 500 distinct domains.
+    let feed1: Vec<String> = (0..500)
+        .map(|i| format!("feed1-{i:05}.example"))
+        .collect();
+    rebuild.attempt().await.expect("starts feed 1");
+    rebuild.add(&feed1).await.expect("adds feed 1");
+    rebuild.keep().await.expect("keeps feed 1");
+
+    // Feed 2 inserts 100 overlapping domains plus 45,000 new domains (> CLEANUP_BATCH = 25,000,
+    // leaving ~20,000 rows across > 128 heap pages so abandon runs multiple Tid Range Scan slices),
+    // then fails mid-stream and calls abandon().
+    let mut feed2: Vec<String> = (0..100)
+        .map(|i| format!("feed1-{i:05}.example"))
+        .collect();
+    feed2.extend((0..45_000).map(|i| format!("failed-stream-domain-{i:06}.example")));
+    rebuild.attempt().await.expect("starts feed 2");
+    rebuild.add(&feed2).await.expect("adds feed 2");
+    rebuild.abandon().await.expect("abandons failed feed 2");
+
+    // Zero rows from attempt 2 may remain, and all 500 Feed 1 rows must remain intact.
+    let remaining_attempt2: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nrd.generation_domains
+         WHERE generation_id = $1 AND attempt_id = 2",
+    )
+    .bind(gen_id)
+    .fetch_one(db.pool())
+    .await
+    .expect("counts attempt 2 rows");
+    assert_eq!(
+        remaining_attempt2, 0,
+        "every row of the failed attempt including max_block must be deleted"
+    );
+    assert_eq!(generation_row_count(db, gen_id).await, 500);
+
+    // Committing verifies validate_generation_count matches kept inserts (500 == 500) and readers
+    // see only Feed 1's domains.
+    let state = rebuild
+        .commit("hash-multi-abandon", vec![source("feed1.txt", "\"v1\"", 500)])
+        .await
+        .expect("commits cleanly after multi-batch abandon");
+    assert_eq!(state.row_count, 500);
+    assert_eq!(nrd::domains(db).await.expect("reads domains"), feed1);
+}

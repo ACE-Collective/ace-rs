@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM nrd.generation_domains\n                         WHERE ctid = ANY(ARRAY(\n                             SELECT ctid\n                             FROM nrd.generation_domains\n                             WHERE generation_id = $1 AND attempt_id = $2\n                             LIMIT $3\n                         ))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1af1e53c23b4271da8be52629dc20e894b7c835799cb145b48e693102c691284"
+}

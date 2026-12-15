@@ -228,8 +228,12 @@ pub async fn domains(db: &Db) -> Result<Vec<String>, DbError> {
 /// How many domains go in one insert batch, ace3's `INSERT_BATCH_SIZE`.
 pub const INSERT_BATCH: usize = 10_000;
 
-/// How many domain rows one bounded cleanup or failed-attempt discard transaction deletes.
+/// How many domain rows one bounded cleanup or initial failed-attempt discard transaction deletes.
 pub const CLEANUP_BATCH: i64 = 25_000;
+
+/// Heap pages scanned per `Tid Range Scan` transaction when discarding a large failed feed attempt
+/// past the first [`CLEANUP_BATCH`] rows (~1 MB of heap, ~12k-15k rows per transaction).
+const ABANDON_TID_BLOCK_SLICE: i64 = 128;
 
 /// Maximum bounded delete batches per [`reclaim`] call so each run stays bounded and restartable.
 pub const MAX_CLEANUP_BATCHES: usize = 200;
@@ -376,39 +380,89 @@ impl Rebuild {
         let started = Instant::now();
         let mut total_deleted: i64 = 0;
         let mut batches: u64 = 0;
-        // Bounded batch delete: each transaction removes at most CLEANUP_BATCH rows of the failed
-        // attempt so discarding a partially loaded multi-million-row feed stays within timeout.
-        loop {
-            let deleted = self
-                .db
-                .transaction(Isolation::ReadCommitted, |tx| {
-                    Box::pin(async move {
-                        touch_building_generation(tx, generation_id).await?;
-                        let res = sqlx::query!(
-                            "DELETE FROM nrd.generation_domains
-                             WHERE ctid = ANY(ARRAY(
-                                 SELECT ctid
-                                 FROM nrd.generation_domains
-                                 WHERE generation_id = $1 AND attempt_id = $2
-                                 LIMIT $3
-                             ))",
-                            generation_id,
-                            attempt_id,
-                            CLEANUP_BATCH,
-                        )
-                        .execute(tx.conn())
-                        .await
-                        .map_err(DbError::from)?;
-                        Ok::<_, RebuildError>(res.rows_affected() as i64)
-                    })
+
+        // First batch uses the BRIN index on (generation_id, attempt_id) so small failed attempts
+        // finish in one statement.
+        let first_deleted = self
+            .db
+            .transaction(Isolation::ReadCommitted, |tx| {
+                Box::pin(async move {
+                    touch_building_generation(tx, generation_id).await?;
+                    let res = sqlx::query!(
+                        "DELETE FROM nrd.generation_domains
+                         WHERE ctid = ANY(ARRAY(
+                             SELECT ctid
+                             FROM nrd.generation_domains
+                             WHERE generation_id = $1 AND attempt_id = $2
+                             LIMIT $3
+                         ))",
+                        generation_id,
+                        attempt_id,
+                        CLEANUP_BATCH,
+                    )
+                    .execute(tx.conn())
+                    .await
+                    .map_err(DbError::from)?;
+                    Ok::<_, RebuildError>(res.rows_affected() as i64)
                 })
-                .await?;
-            total_deleted += deleted;
-            batches += 1;
-            if deleted < CLEANUP_BATCH {
-                break;
+            })
+            .await?;
+        total_deleted += first_deleted;
+        batches += 1;
+
+        // When batch 1 hit CLEANUP_BATCH, read the remaining heap block span once and delete in
+        // disjoint Tid Range Scan slices so dead tuples from earlier batches are never rescanned.
+        if first_deleted >= CLEANUP_BATCH {
+            let bounds = sqlx::query!(
+                "SELECT
+                     split_part(btrim(min(ctid)::text, '()'), ',', 1)::bigint AS min_block,
+                     split_part(btrim(max(ctid)::text, '()'), ',', 1)::bigint AS max_block
+                 FROM nrd.generation_domains
+                 WHERE generation_id = $1 AND attempt_id = $2",
+                generation_id,
+                attempt_id,
+            )
+            .fetch_one(self.db.pool())
+            .await
+            .map_err(DbError::from)?;
+
+            if let (Some(min_block), Some(max_block)) = (bounds.min_block, bounds.max_block) {
+                let mut start_block = min_block;
+                // Bounded Tid Range Scan slice delete: each transaction scans at most
+                // ABANDON_TID_BLOCK_SLICE heap pages and visits every page in
+                // [min_block, max_block] once so large failed attempts delete in O(N) total work.
+                while start_block <= max_block {
+                    let next_block = (start_block + ABANDON_TID_BLOCK_SLICE).min(max_block + 1);
+                    let deleted = self
+                        .db
+                        .transaction(Isolation::ReadCommitted, |tx| {
+                            Box::pin(async move {
+                                touch_building_generation(tx, generation_id).await?;
+                                let res = sqlx::query!(
+                                    "DELETE FROM nrd.generation_domains
+                                     WHERE generation_id = $1
+                                       AND attempt_id = $2
+                                       AND ctid >= format('(%s,1)', $3::bigint)::tid
+                                       AND ctid < format('(%s,1)', $4::bigint)::tid",
+                                    generation_id,
+                                    attempt_id,
+                                    start_block,
+                                    next_block,
+                                )
+                                .execute(tx.conn())
+                                .await
+                                .map_err(DbError::from)?;
+                                Ok::<_, RebuildError>(res.rows_affected() as i64)
+                            })
+                        })
+                        .await?;
+                    total_deleted += deleted;
+                    batches += 1;
+                    start_block = next_block;
+                }
             }
         }
+
         tracing::info!(
             generation_id,
             attempt_id,
