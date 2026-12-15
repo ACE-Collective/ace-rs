@@ -610,6 +610,7 @@ variable "collectors" {
   type = map(object({
     enabled              = optional(bool, true)
     command              = optional(list(string))
+    image_key            = optional(string, "ace")
     image_uri            = optional(string)
     memory_mb            = optional(number, 1024)
     timeout_seconds      = optional(number, 360)
@@ -623,13 +624,14 @@ variable "collectors" {
     secret_arns          = optional(list(string), [])
   }))
   default     = {}
-  description = "Site-defined collector Lambdas. Each collector gets its own IAM role, scoped DB secret, log group, alarms and either an SQS queue + DLQ (when sqs_triggered = true) or an EventBridge schedule. Set enabled = false to deploy the function for manual testing with its schedule/SQS trigger disabled."
+  description = "Site-defined collector Lambdas. Each collector gets its own IAM role, scoped DB secret, log group, alarms and either an SQS queue + DLQ (when sqs_triggered = true) or an EventBridge schedule. Set enabled = false to deploy the function for manual testing with its schedule/SQS trigger disabled. image_key names a module ECR repository (ace by default, or one of extra_ecr_repositories) whose image_tag image it runs; image_uri runs that image instead, and application_targets then marks the function externally managed."
 }
 
 variable "hunts" {
   type = map(object({
     enabled              = optional(bool, true)
     command              = optional(list(string))
+    image_key            = optional(string, "ace")
     image_uri            = optional(string)
     memory_mb            = optional(number, 1024)
     timeout_seconds      = optional(number, 1800)
@@ -641,7 +643,7 @@ variable "hunts" {
     secret_arns          = optional(list(string), [])
   }))
   default     = {}
-  description = "Site-defined hunt runner Lambdas. Each gets its own IAM role, scoped DB secret, log group, EventBridge schedule and CloudWatch alarms. Set enabled = false to deploy the function for manual testing with its EventBridge schedule disabled."
+  description = "Site-defined hunt runner Lambdas. Each gets its own IAM role, scoped DB secret, log group, EventBridge schedule and CloudWatch alarms. Set enabled = false to deploy the function for manual testing with its EventBridge schedule disabled. image_key names a module ECR repository (ace by default, or one of extra_ecr_repositories) whose image_tag image it runs; image_uri runs that image instead, and application_targets then marks the function externally managed."
 }
 
 variable "extra_pools" {
@@ -661,7 +663,7 @@ variable "extra_pools" {
     secret_arns            = optional(list(string), [])
   }))
   default     = {}
-  description = "Optional site-defined extra SQS-backed Lambda pools (for example a dedicated remediation or file-collection pool whose credentials stay isolated in its own IAM role). Each gets its own SQS queue, DLQ, pool token secret wired into core, IAM role, log group and CloudWatch alarms."
+  description = "Optional site-defined extra SQS-backed Lambda pools (for example a dedicated remediation or file-collection pool whose credentials stay isolated in its own IAM role). Each gets its own SQS queue, DLQ, pool token secret wired into core, IAM role, log group and CloudWatch alarms. image_key and image_uri choose its image as for collectors."
 
   validation {
     condition     = alltrue([for k, v in var.extra_pools : can(regex("^[a-z][a-z0-9_-]{1,24}$", k)) && !contains(["parsers", "yara", "sandbox", "lookups", "scanners", "actions", "commands"], k)])
