@@ -564,6 +564,19 @@ impl From<sqlx::Error> for ServiceError {
     }
 }
 
+fn is_pool_or_connection_error(error: &ServiceError) -> bool {
+    matches!(
+        error,
+        ServiceError::Orchestrator(
+            OrchestratorError::Db(DbError::Sqlx(
+                sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_)
+            )) | OrchestratorError::Queue(ace_core::queue::QueueError::Db(DbError::Sqlx(
+                sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_)
+            )))
+        )
+    )
+}
+
 impl Retryable for ServiceError {
     fn is_retryable(&self) -> bool {
         match self {
@@ -635,6 +648,16 @@ type PreviewCheck<'a> = dyn Fn(
     + Sync
     + 'a;
 
+/// The most alerts a single bulk disposition request may change at once.
+pub const MAX_BULK_DISPOSITION_ALERTS: usize = 500;
+
+/// Per-alert outcome of [`Service::bulk_disposition`].
+#[derive(Debug)]
+pub struct BulkDispositionOutcome {
+    pub alert: Uuid,
+    pub result: Result<Dispositioned, ServiceError>,
+}
+
 /// A GUI decision must still match the version the analyst reviewed. API and automated callers
 /// continue to pass the alert id alone.
 #[derive(Clone, Copy)]
@@ -646,6 +669,10 @@ pub struct DispositionTarget<'a> {
 }
 
 impl<'a> DispositionTarget<'a> {
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
     pub fn reviewed(id: Uuid, version: &'a str) -> Self {
         Self {
             id,
@@ -928,11 +955,107 @@ impl Service {
         comment: Option<&str>,
     ) -> Result<Dispositioned, ServiceError> {
         let target = target.into();
+        let comment = self.validate_disposition_inputs(actor, disposition, comment)?;
+        let comment = comment.as_deref();
+        self.gate
+            .write(actor, "disposition", &ALERT_WRITE, &|tx| {
+                Box::pin(async move {
+                    let (dispositioned, change) = self
+                        .disposition_in(tx, target, disposition, actor, comment, take_from)
+                        .await?;
+                    Ok(Audited::changed(dispositioned, change))
+                })
+            })
+            .await
+    }
+
+    /// Records a disposition on up to [`MAX_BULK_DISPOSITION_ALERTS`] alerts, checking
+    /// `alert:write` once for this request.
+    ///
+    /// Authorization is scoped to this call and is not cached across requests. Each distinct alert
+    /// runs in its own audited transaction with its own row lock, reviewed-decision check, frozen
+    /// check, and ownership check, so mixed outcomes commit and audit successes independently.
+    /// When a transaction fails with a pool or connection error, remaining distinct targets are
+    /// not attempted and receive [`ServiceError::Unavailable`] so committed outcomes are still
+    /// returned.
+    pub async fn bulk_disposition<'a>(
+        &self,
+        actor: &Actor,
+        targets: &[DispositionTarget<'a>],
+        disposition: &str,
+        takes: &std::collections::BTreeMap<Uuid, UserId>,
+        comment: Option<&str>,
+    ) -> Result<Vec<BulkDispositionOutcome>, ServiceError> {
+        let auth = self
+            .gate
+            .authorize(actor, &ALERT_WRITE, "bulk_disposition")
+            .await?;
+        if targets.is_empty() {
+            return Err(ServiceError::InvalidRequest(
+                "name at least one alert".to_owned(),
+            ));
+        }
+        if targets.len() > MAX_BULK_DISPOSITION_ALERTS {
+            return Err(ServiceError::InvalidRequest(format!(
+                "at most {MAX_BULK_DISPOSITION_ALERTS} alerts can be dispositioned at once"
+            )));
+        }
+        let comment = self.validate_disposition_inputs(actor, disposition, comment)?;
+        let comment = comment.as_deref();
+        if comment.is_some() && dispositions::is_analyst(actor) {
+            let _ = observable_comments::author_of(actor)?;
+        }
+
+        let mut seen = std::collections::HashSet::with_capacity(targets.len());
+        let mut outcomes = Vec::with_capacity(targets.len());
+        let mut interrupted = false;
+        for &target in targets {
+            if !seen.insert(target.id) {
+                continue;
+            }
+            if interrupted {
+                outcomes.push(BulkDispositionOutcome {
+                    alert: target.id,
+                    result: Err(ServiceError::Unavailable(
+                        "the database connection failed before this alert was attempted".to_owned(),
+                    )),
+                });
+                continue;
+            }
+            let take_from = takes.get(&target.id).copied();
+            let result = auth
+                .write("disposition", &|tx| {
+                    Box::pin(async move {
+                        let (dispositioned, change) = self
+                            .disposition_in(tx, target, disposition, actor, comment, take_from)
+                            .await?;
+                        Ok(Audited::changed(dispositioned, change))
+                    })
+                })
+                .await;
+            if let Err(ref error) = result
+                && is_pool_or_connection_error(error)
+            {
+                interrupted = true;
+            }
+            outcomes.push(BulkDispositionOutcome {
+                alert: target.id,
+                result,
+            });
+        }
+        Ok(outcomes)
+    }
+
+    fn validate_disposition_inputs(
+        &self,
+        actor: &Actor,
+        disposition: &str,
+        comment: Option<&str>,
+    ) -> Result<Option<String>, ServiceError> {
         let comment = comment
             .filter(|text| !observable_comments::normalize_comment(text).is_empty())
             .map(observable_comments::checked)
             .transpose()?;
-        let comment = comment.as_deref();
         if !is_disposition_name(disposition) {
             return Err(ServiceError::InvalidRequest(
                 "a disposition is up to 64 uppercase ASCII letters, digits and _, starting with a letter"
@@ -954,16 +1077,7 @@ impl Service {
             }
             Some(_) => {}
         }
-        self.gate
-            .write(actor, "disposition", &ALERT_WRITE, &|tx| {
-                Box::pin(async move {
-                    let (dispositioned, change) = self
-                        .disposition_in(tx, target, disposition, actor, comment, take_from)
-                        .await?;
-                    Ok(Audited::changed(dispositioned, change))
-                })
-            })
-            .await
+        Ok(comment)
     }
 
     /// A disposition's writes, in its caller's transaction: the one writer of an alert's disposition,
