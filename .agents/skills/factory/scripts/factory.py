@@ -51,7 +51,6 @@ Every command prints JSON and exits 0 on success, 1 on refusal or error.
 
 import argparse
 import base64
-import fnmatch
 import html
 import json
 import os
@@ -72,6 +71,7 @@ import public_text
 REVIEW_SCRIPTS = os.path.normpath(os.path.join(HERE, "..", "..", "ace-review", "scripts"))
 sys.path.insert(0, REVIEW_SCRIPTS)
 import findings
+from prepare import check_commands
 
 CORE = "ace-rs"
 CONFIG = os.path.join(".factory", "config.toml")
@@ -1170,17 +1170,6 @@ def changed_files(repo_path: str, base: str) -> list[str]:
     changed = set(git(repo_path, "diff", "--name-only", "--diff-filter=d", merge_base).split())
     changed |= set(git(repo_path, "ls-files", "--others", "--exclude-standard").split())
     return sorted(changed)
-
-
-def check_commands(checks: list[dict], changed: list[str]) -> list[dict]:
-    planned = []
-    for check in checks:
-        files = [f for f in changed if any(fnmatch.fnmatch(f, p) for p in check["paths"])] if check.get("paths") else changed
-        if check.get("paths") and not files:
-            planned.append({"name": check["name"], "skipped": "it changes none of " + ", ".join(check["paths"])})
-            continue
-        planned.append({"name": check["name"], "command": check["command"].replace("{changed}", " ".join(shlex.quote(f) for f in files))})
-    return planned
 
 
 def run_checks(ctx: Context, ref: str, repo_name: str) -> dict:

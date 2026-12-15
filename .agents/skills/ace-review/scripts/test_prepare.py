@@ -74,10 +74,13 @@ class BuildLockScriptTests(unittest.TestCase):
         }
         scope = {"workspace": False, "packages": ["ace-gui"], "changed": ["ace-gui"], "outside": [], "reason": "test"}
         exec_prefix = "docker compose -f /a/compose.yaml exec -T -e CI=true dev flock -w 1800 /workspace/target/.ace-build.lock"
-        script = prepare.checks_script(
-            "/tmp/repo", "/tmp/out", 1, exec_prefix, scope, packages,
-            sql=False, manifests=False, coverage=False, rust_files=["crates/ace-gui/src/lib.rs"],
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "Cargo.toml"), "w", encoding="utf-8") as fp:
+                fp.write("[workspace]\n")
+            script = prepare.checks_script(
+                tmp, "/tmp/out", 1, exec_prefix, scope, packages,
+                sql=False, manifests=False, coverage=False, rust_files=["crates/ace-gui/src/lib.rs"],
+            )
         # Single docker compose exec wrapping all build/test steps under one flock
         self.assertIn("flock -w", script)
         self.assertIn(".ace-build.lock", script)
@@ -86,6 +89,48 @@ class BuildLockScriptTests(unittest.TestCase):
         self.assertIn("cargo clippy --locked --all-targets -p ace-gui -- -D warnings", script)
         self.assertIn("cargo nextest run --locked --no-fail-fast -p ace-gui", script)
         self.assertIn("cargo test --doc --locked -p ace-gui", script)
+
+    def test_checks_script_runs_the_site_checks_when_the_repo_has_no_cargo_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, ".factory"))
+            with open(os.path.join(tmp, ".factory", "config.toml"), "w", encoding="utf-8") as fp:
+                fp.write(
+                    '[[check]]\nname = "fmt"\ncommand = "terraform fmt -check -recursive"\n\n'
+                    '[[check]]\nname = "validate"\ncommand = "bin/validate {changed}"\npaths = ["*.tf", "*/*.tf"]\n\n'
+                    '[[check]]\nname = "lint"\ncommand = "lint {changed}"\npaths = ["*.py"]\n'
+                )
+            exec_prefix = "docker compose -f /a/compose.yaml exec -T -e CI=true dev flock -w 1800 /workspace/target/.ace-build.lock"
+            scope = {"workspace": False, "packages": [], "changed": [], "outside": [], "reason": "test"}
+            script = prepare.checks_script(
+                tmp, "/tmp/out", 1, exec_prefix, scope, {},
+                sql=False, manifests=False, coverage=False, rust_files=[],
+                changed_files=["envs/dev/main.tf", "README.md"],
+            )
+        self.assertNotIn("cargo", script)
+        self.assertIn("step fmt sh -c 'terraform fmt -check -recursive'", script)
+        self.assertIn("step validate sh -c 'bin/validate envs/dev/main.tf'", script)
+        self.assertIn("== lint: skipped, it changes none of *.py", script)
+        self.assertNotIn("exit[lint]", script)
+
+    def test_checks_script_fails_when_a_repo_without_cargo_has_no_site_checks(self) -> None:
+        exec_prefix = "docker compose exec -T -e CI=true dev"
+        scope = {"workspace": False, "packages": [], "changed": [], "outside": [], "reason": "test"}
+        with tempfile.TemporaryDirectory() as tmp:
+            script = prepare.checks_script(
+                tmp, "/tmp/out", 1, exec_prefix, scope, {},
+                sql=False, manifests=False, coverage=False, rust_files=[], changed_files=["main.tf"],
+            )
+        self.assertNotIn("cargo", script)
+        self.assertIn("exit[checks]=2", script)
+        self.assertFalse(prepare.checks_text_passed(
+            "== checks: none\nexit[checks]=2: no Cargo.toml and no [[check]] in .factory/config.toml\n== done\n"))
+
+    def test_check_commands_fill_in_the_changed_files_a_check_matches(self) -> None:
+        planned = prepare.check_commands(
+            [{"name": "v", "command": "v {changed}", "paths": ["*.tf"]}, {"name": "all", "command": "a {changed}"}],
+            ["a.tf", "b c.md"],
+        )
+        self.assertEqual(planned, [{"name": "v", "command": "v a.tf"}, {"name": "all", "command": "a a.tf 'b c.md'"}])
 
 
 class RebaseDeltaTests(unittest.TestCase):
