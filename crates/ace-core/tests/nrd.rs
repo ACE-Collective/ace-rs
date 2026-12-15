@@ -20,7 +20,7 @@ fn source(name: &str, etag: &str, row_count: i64) -> Source {
         fetched_from: format!("https://feeds.example/{name}"),
         etag: Some(etag.to_owned()),
         last_modified: Some("Mon, 14 Dec 2026 00:00:00 GMT".to_owned()),
-        content_length: Some(row_count * 20),
+        content_length: row_count.checked_mul(20),
         row_count,
     }
 }
@@ -579,7 +579,7 @@ async fn nrd_failure_cancellation_and_validation_preserve_live_generation() {
         ("abandoned".to_owned(), false)
     );
 
-    // 4. Count mismatch against reported source counts is rejected and marked abandoned.
+    // 4. Count mismatch below largest source is rejected and marked abandoned.
     let mut bad_count = Rebuild::begin(db).await.expect("begins bad count");
     let bad_count_gen = bad_count.generation_id();
     bad_count
@@ -590,9 +590,123 @@ async fn nrd_failure_cancellation_and_validation_preserve_live_generation() {
         .commit("bad", vec![source("x", "\"1\"", 5)])
         .await
         .expect_err("rejects count below source max");
-    assert!(matches!(err, RebuildError::CountMismatch { .. }), "{err:?}");
+    assert!(
+        matches!(
+            &err,
+            RebuildError::CountMismatch { generation_id, detail }
+                if *generation_id == bad_count_gen && detail.contains("fewer than largest source")
+        ),
+        "{err:?}"
+    );
     assert_eq!(
         generation_status(db, bad_count_gen).await,
+        ("abandoned".to_owned(), false)
+    );
+
+    // 5. Staged table row count differing from tracked kept inserts is rejected and marked abandoned.
+    let mut drifted = Rebuild::begin(db).await.expect("begins drifted");
+    let drifted_gen = drifted.generation_id();
+    drifted
+        .add(&["keep-a.example".to_owned(), "keep-b.example".to_owned()])
+        .await
+        .expect("adds two");
+    sqlx::query(
+        "DELETE FROM nrd.generation_domains
+         WHERE generation_id = $1 AND domain = 'keep-b.example'",
+    )
+    .bind(drifted_gen)
+    .execute(db.pool())
+    .await
+    .expect("removes staged row out-of-band");
+    let err = drifted
+        .commit("bad-drift", vec![source("x", "\"1\"", 1)])
+        .await
+        .expect_err("rejects staged vs tracked count drift");
+    assert!(
+        matches!(
+            &err,
+            RebuildError::CountMismatch { generation_id, detail }
+                if *generation_id == drifted_gen && detail.contains("staged table holds")
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        generation_status(db, drifted_gen).await,
+        ("abandoned".to_owned(), false)
+    );
+
+    // 6. Staged count exceeding sum of reported source counts is rejected and marked abandoned.
+    let mut over_sum = Rebuild::begin(db).await.expect("begins over sum");
+    let over_sum_gen = over_sum.generation_id();
+    over_sum
+        .add(&["over-a.example".to_owned(), "over-b.example".to_owned()])
+        .await
+        .expect("adds two");
+    let err = over_sum
+        .commit("bad-sum", vec![source("x", "\"1\"", 1)])
+        .await
+        .expect_err("rejects count above sum of sources");
+    assert!(
+        matches!(
+            &err,
+            RebuildError::CountMismatch { generation_id, detail }
+                if *generation_id == over_sum_gen && detail.contains("more than sum of sources")
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        generation_status(db, over_sum_gen).await,
+        ("abandoned".to_owned(), false)
+    );
+
+    // 7. Negative source row_count in validate_source_counts is rejected and marked abandoned.
+    let mut neg_source = Rebuild::begin(db).await.expect("begins neg source");
+    let neg_source_gen = neg_source.generation_id();
+    neg_source
+        .add(&["neg.example".to_owned()])
+        .await
+        .expect("adds one");
+    let err = neg_source
+        .commit("bad-neg", vec![source("neg", "\"1\"", -1)])
+        .await
+        .expect_err("rejects negative source row_count");
+    assert!(
+        matches!(
+            &err,
+            RebuildError::CountMismatch { generation_id, detail }
+                if *generation_id == neg_source_gen && detail.contains("negative row_count")
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        generation_status(db, neg_source_gen).await,
+        ("abandoned".to_owned(), false)
+    );
+
+    // 8. Overflowing sum of source row_counts in validate_source_counts is rejected and abandoned.
+    let mut overflow_source = Rebuild::begin(db).await.expect("begins overflow source");
+    let overflow_source_gen = overflow_source.generation_id();
+    overflow_source
+        .add(&["overflow.example".to_owned()])
+        .await
+        .expect("adds one");
+    let err = overflow_source
+        .commit(
+            "bad-overflow",
+            vec![source("a", "\"1\"", i64::MAX), source("b", "\"2\"", 1)],
+        )
+        .await
+        .expect_err("rejects overflowing source row_count sum");
+    assert!(
+        matches!(
+            &err,
+            RebuildError::CountMismatch { generation_id, detail }
+                if *generation_id == overflow_source_gen && detail.contains("overflowed i64")
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        generation_status(db, overflow_source_gen).await,
         ("abandoned".to_owned(), false)
     );
 
