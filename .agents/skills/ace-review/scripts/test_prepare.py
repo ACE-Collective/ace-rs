@@ -570,7 +570,7 @@ class DeltaScopeAndCacheTests(unittest.TestCase):
         os.chmod(fake_exec, 0o755)
         prepare_py = os.path.join(HERE, "prepare.py")
 
-        def round_checks() -> str:
+        def round_checks() -> tuple[str, dict]:
             res = subprocess.run(
                 [sys.executable, prepare_py, "--repo", repo, "--base", "main",
                  "--exec", fake_exec, "--state-dir", state_dir],
@@ -591,6 +591,21 @@ class DeltaScopeAndCacheTests(unittest.TestCase):
         script, target = round_checks()
         self.assertEqual(target.get("checks_scope_kind"), "delta")
         self.assertIn("step v sh -c 'v a.tf b.tf new.tf -- gone.tf old.tf'", script)
+
+        # --verify, which factory.py verify runs before each push, gets the removed files too: a
+        # fake exec that keeps the steps it is sent stands in for the dev container
+        sent = os.path.join(self.tmp.name, "tf-sent")
+        capture_exec = os.path.join(self.tmp.name, "tf-capture-exec")
+        with open(capture_exec, "w", encoding="utf-8") as fp:
+            fp.write(f"#!/bin/sh\nif [ \"$1\" = \"true\" ]; then exit 0; fi\ncat > {sent}\necho 'exit[v]=0'\n")
+        os.chmod(capture_exec, 0o755)
+        subprocess.run(
+            [sys.executable, prepare_py, "--verify", "--no-cache", "--repo", repo, "--base", "main",
+             "--exec", capture_exec, "--state-dir", state_dir],
+            capture_output=True, text=True, check=True,
+        )
+        with open(sent, encoding="utf-8") as fp:
+            self.assertIn("step v sh -c 'v a.tf b.tf new.tf -- gone.tf old.tf'", fp.read())
 
 
 class CompactResumeAndRecordTests(unittest.TestCase):
