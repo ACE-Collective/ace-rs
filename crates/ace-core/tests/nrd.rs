@@ -12,7 +12,7 @@ use ace_results::ObservableKind;
 use ace_sdk::Component;
 use serde_json::json;
 
-use crate::common::{result, root_with, worker};
+use crate::common::{result, root_with, until_sessions_wait, worker};
 
 fn source(name: &str, etag: &str, row_count: i64) -> Source {
     Source {
@@ -1187,4 +1187,160 @@ async fn nrd_reclaim_respects_wall_clock_budget_and_default_capacity() {
     assert_eq!(zero_budget.rows_deleted, 0);
     assert!(zero_budget.more, "remaining rows must set more = true");
     assert_eq!(generation_row_count(db, gen_id).await, 2);
+}
+
+/// Real concurrent initial-load commits deterministically exercise `ON CONFLICT (id) DO NOTHING`
+/// when both publishers read an empty `nrd.state`, and a generational rebuild started against a
+/// legacy (`active_generation_id IS NULL`) state rejects publication if a legacy writer advances
+/// `last_refreshed_at` before commit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nrd_concurrent_initial_load_conflict_and_legacy_writer_cas() {
+    // Part 1: Concurrent first-time publishers both observe empty `nrd.state`.
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    let mut first = Rebuild::begin(db).await.expect("begins first");
+    let first_id = first.generation_id();
+    let mut second = Rebuild::begin(db).await.expect("begins second");
+    let second_id = second.generation_id();
+
+    first
+        .add(&["first-initial.example".to_owned()])
+        .await
+        .expect("adds first");
+    second
+        .add(&["second-initial.example".to_owned()])
+        .await
+        .expect("adds second");
+
+    // Hold FOR UPDATE on `first`'s generation row so `first.commit()` reads empty `nrd.state`
+    // and then blocks before inserting `nrd.state`.
+    let mut holder = db.begin().await.expect("begins lock holder tx");
+    sqlx::query("SELECT id FROM nrd.generations WHERE id = $1 FOR UPDATE")
+        .bind(first_id)
+        .fetch_one(holder.conn())
+        .await
+        .expect("locks first generation");
+
+    let first_handle = tokio::spawn(async move {
+        first
+            .commit("hash-first", vec![source("first", "\"1\"", 1)])
+            .await
+    });
+    until_sessions_wait(db, 1, "first.commit on nrd.generations").await;
+
+    // `second.commit()` does not lock `first_id` (`status = 'building'`), so it inserts `nrd.state`
+    // first and publishes `second_id`.
+    let won = second
+        .commit("hash-second", vec![source("second", "\"2\"", 1)])
+        .await
+        .expect("second wins concurrent initial insert");
+
+    // Release `first_id`; `first.commit()` now hits `ON CONFLICT (id) DO NOTHING` returning None,
+    // marks itself abandoned, and returns StalePublisher pointing at `second_id`.
+    holder.commit().await.expect("releases generation lock");
+    let err = tokio::time::timeout(Duration::from_secs(30), first_handle)
+        .await
+        .expect("first.commit completes promptly")
+        .expect("first.commit task did not panic")
+        .expect_err("first must fail as stale publisher after ON CONFLICT");
+    assert!(
+        matches!(
+            err,
+            RebuildError::StalePublisher {
+                generation_id,
+                expected: None,
+                current: Some(cur),
+            } if generation_id == first_id && cur == second_id
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        generation_status(db, first_id).await,
+        ("abandoned".to_owned(), false)
+    );
+    assert_eq!(
+        generation_status(db, second_id).await,
+        ("published".to_owned(), false)
+    );
+    assert_eq!(
+        nrd::active_generation(db).await.expect("reads ptr"),
+        Some(second_id)
+    );
+    assert_eq!(
+        nrd::domains(db).await.expect("reads domains"),
+        vec!["second-initial.example"]
+    );
+    assert_eq!(nrd::state(db).await.expect("reads state"), Some(won));
+
+    // Part 2: Legacy-writer timestamp CAS (`active_generation_id IS NULL`, `last_refreshed_at`
+    // advances between `begin()` and `commit()`).
+    let legacy_db = TestDb::new().await;
+    let ldb = legacy_db.db();
+    sqlx::query("INSERT INTO nrd.domains (domain) VALUES ('legacy-v1.example')")
+        .execute(ldb.pool())
+        .await
+        .expect("seeds legacy v1 domain");
+    let legacy_v1_sources = vec![source("legacy.txt", "\"v1\"", 1)];
+    sqlx::query(
+        "INSERT INTO nrd.state (id, config_hash, last_refreshed_at, row_count, sources)
+         VALUES (true, 'legacy-v1', now() - interval '1 hour', 1, $1)",
+    )
+    .bind(serde_json::to_value(&legacy_v1_sources).expect("json"))
+    .execute(ldb.pool())
+    .await
+    .expect("seeds legacy v1 state");
+
+    let mut gen_rebuild = Rebuild::begin(ldb).await.expect("begins over legacy state");
+    let gen_id = gen_rebuild.generation_id();
+    gen_rebuild
+        .add(&["generational.example".to_owned()])
+        .await
+        .expect("adds generational row");
+
+    // Simulate a legacy writer refreshing `nrd.domains` and advancing `last_refreshed_at` while
+    // `active_generation_id` remains NULL.
+    sqlx::raw_sql(
+        "TRUNCATE nrd.domains;
+         INSERT INTO nrd.domains (domain) VALUES ('legacy-v2.example');
+         UPDATE nrd.state
+         SET config_hash = 'legacy-v2', last_refreshed_at = now(), row_count = 1
+         WHERE id;",
+    )
+    .execute(ldb.pool())
+    .await
+    .expect("simulates concurrent legacy refresh");
+
+    let legacy_err = gen_rebuild
+        .commit("gen-hash", vec![source("feed.txt", "\"g1\"", 1)])
+        .await
+        .expect_err("must reject commit when legacy last_refreshed_at advanced");
+    assert!(
+        matches!(
+            legacy_err,
+            RebuildError::StalePublisher {
+                generation_id,
+                expected: None,
+                current: None,
+            } if generation_id == gen_id
+        ),
+        "{legacy_err:?}"
+    );
+    assert_eq!(
+        generation_status(ldb, gen_id).await,
+        ("abandoned".to_owned(), false)
+    );
+    assert_eq!(nrd::active_generation(ldb).await.expect("reads ptr"), None);
+    assert_eq!(
+        nrd::domains(ldb).await.expect("reads legacy v2"),
+        vec!["legacy-v2.example"]
+    );
+    assert_eq!(
+        nrd::state(ldb)
+            .await
+            .expect("reads state")
+            .expect("state present")
+            .config_hash,
+        "legacy-v2"
+    );
 }
