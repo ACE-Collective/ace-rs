@@ -382,13 +382,19 @@ impl Service {
                             return Ok(Audited::unchanged(applied));
                         }
                         if taken {
-                            tracing::info!(
-                                alert_uuid = %alert,
-                                alert_owner = before.as_ref().map(|owner| owner.username.as_str()),
-                                new_owner = owner.map(|owner| owner.0.to_string()),
-                                changed_by = %actor,
-                                "alert ownership taken"
-                            );
+                            // the gate's audit row can still fail and roll the take back
+                            let alert_owner = before.as_ref().map(|owner| owner.username.clone());
+                            let new_owner = owner.map(|owner| owner.0.to_string());
+                            let changed_by = actor.to_string();
+                            tx.after_commit(move || {
+                                tracing::info!(
+                                    alert_uuid = %alert,
+                                    alert_owner,
+                                    new_owner,
+                                    changed_by = %changed_by,
+                                    "alert ownership taken"
+                                );
+                            });
                         }
                         let change = Change::updated(
                             Target::root(alert),

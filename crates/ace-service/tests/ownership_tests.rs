@@ -249,6 +249,83 @@ async fn a_disposition_takes_a_confirmed_alert() {
     assert_eq!(recorded.details["taken_from"], json!(owner.1.0));
 }
 
+/// The takeover's log record waits for the commit: a disposition that fails after the take leaves the
+/// owner as it was and logs no takeover, and one that commits logs it once, naming who had the alert.
+#[tokio::test]
+async fn a_disposition_logs_a_takeover_only_once_it_commits() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let Two {
+        service,
+        owner,
+        other,
+    } = two_analysts(db).await;
+    let alert = new_alert(db, "confirmed").await;
+    owned_by(db, alert, owner.1).await;
+    // the comment is written after the take, in the same transaction
+    sqlx::raw_sql(
+        "CREATE FUNCTION analysis.refuse_comment() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'comments are down'; END $$;
+         CREATE TRIGGER refuse_comment BEFORE INSERT ON analysis.alert_comments
+             FOR EACH ROW EXECUTE FUNCTION analysis.refuse_comment()",
+    )
+    .execute(db.pool())
+    .await
+    .expect("breaks comments");
+    let logs = ace_testkit::LogCapture::this_thread();
+
+    let failed = service
+        .disposition(
+            &other.0,
+            alert,
+            "FALSE_POSITIVE",
+            Some(owner.1),
+            Some("mine now"),
+        )
+        .await
+        .expect_err("the comment fails");
+    assert!(failed.to_string().contains("comments are down"), "{failed}");
+    assert_eq!(owner_of(db, alert).await, (Some(owner.1.0), true));
+    assert_eq!(row(db, alert).await.disposition, None);
+    assert!(
+        !logs.text().contains("alert ownership taken"),
+        "{}",
+        logs.text()
+    );
+
+    sqlx::raw_sql("DROP TRIGGER refuse_comment ON analysis.alert_comments")
+        .execute(db.pool())
+        .await
+        .expect("mends comments");
+    service
+        .disposition(
+            &other.0,
+            alert,
+            "FALSE_POSITIVE",
+            Some(owner.1),
+            Some("mine now"),
+        )
+        .await
+        .expect("takes it");
+    assert_eq!(owner_of(db, alert).await, (Some(other.1.0), true));
+    let text = logs.text();
+    let taken: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("alert ownership taken"))
+        .collect();
+    let [line] = taken.as_slice() else {
+        panic!("one takeover record: {text}");
+    };
+    for field in [
+        format!("alert_uuid={alert}"),
+        "alert_owner=\"original_owner\"".to_owned(),
+        format!("new_owner=\"{}\"", other.1.0),
+        format!("changed_by={}", other.0),
+    ] {
+        assert!(line.contains(&field), "{field} in {line}");
+    }
+}
+
 /// A disabled owner has nobody left to protect.
 #[tokio::test]
 async fn a_disposition_takes_an_alert_owned_by_a_disabled_account() {
@@ -463,6 +540,69 @@ async fn changing_owners_takes() {
         .await
         .expect("takes");
     assert_eq!((result.applied, result.message), (vec![mine], None));
+}
+
+/// A change of owner that takes an alert logs the takeover only once it commits: a failed audit row
+/// rolls the take back and logs nothing.
+#[tokio::test]
+async fn changing_owners_logs_a_takeover_only_once_it_commits() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let Two {
+        service,
+        owner,
+        other,
+    } = two_analysts(db).await;
+    let alert = new_alert(db, "confirmed").await;
+    owned_by(db, alert, owner.1).await;
+    let confirmed = BTreeMap::from([(alert, owner.1)]);
+    sqlx::raw_sql(
+        "CREATE FUNCTION service.refuse_audit() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'audit is down'; END $$;
+         CREATE TRIGGER refuse_audit BEFORE INSERT ON service.audit
+             FOR EACH ROW EXECUTE FUNCTION service.refuse_audit()",
+    )
+    .execute(db.pool())
+    .await
+    .expect("breaks the audit");
+    let logs = ace_testkit::LogCapture::this_thread();
+
+    let failed = service
+        .change_alert_owner(&other.0, &[alert], Some(other.1), &confirmed)
+        .await
+        .expect_err("the audit row fails");
+    assert!(failed.to_string().contains("audit is down"), "{failed}");
+    assert_eq!(owner_of(db, alert).await.0, Some(owner.1.0));
+    assert!(
+        !logs.text().contains("alert ownership taken"),
+        "{}",
+        logs.text()
+    );
+
+    sqlx::raw_sql("DROP TRIGGER refuse_audit ON service.audit")
+        .execute(db.pool())
+        .await
+        .expect("mends the audit");
+    service
+        .change_alert_owner(&other.0, &[alert], Some(other.1), &confirmed)
+        .await
+        .expect("takes it");
+    let text = logs.text();
+    let taken: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("alert ownership taken"))
+        .collect();
+    let [line] = taken.as_slice() else {
+        panic!("one takeover record: {text}");
+    };
+    for field in [
+        format!("alert_uuid={alert}"),
+        "alert_owner=\"original_owner\"".to_owned(),
+        format!("new_owner=\"{}\"", other.1.0),
+        format!("changed_by={}", other.0),
+    ] {
+        assert!(line.contains(&field), "{field} in {line}");
+    }
 }
 
 /// Assigning gives the alerts to someone else. An alert the new owner already has needs no

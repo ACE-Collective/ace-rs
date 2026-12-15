@@ -394,6 +394,68 @@ async fn taking_runs() {
     );
 }
 
+/// A take logs `svs run ownership taken` only once it commits: a failed audit row rolls the take back
+/// and logs nothing, and the take that commits logs it once, naming who had the run.
+#[tokio::test]
+async fn a_take_is_logged_only_once_it_commits() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let a = ax(db).await;
+    let admin = &a.f.admin;
+    let (_, bob) = named(db, 0xB0B, "bob").await;
+    let run = run_on(&a, "win10-01").await;
+    set_owner(db, run.uuid, Some(bob)).await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION service.refuse_audit() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN RAISE EXCEPTION 'audit is down'; END $$;
+         CREATE TRIGGER refuse_audit BEFORE INSERT ON service.audit
+             FOR EACH ROW EXECUTE FUNCTION service.refuse_audit()",
+    )
+    .execute(db.pool())
+    .await
+    .expect("breaks the audit");
+    let logs = ace_testkit::LogCapture::this_thread();
+
+    let failed = a
+        .service
+        .take_svs_runs(admin, &[run.uuid], &from(run.uuid, "bob"), now())
+        .await
+        .expect_err("the audit row fails");
+    assert!(failed.to_string().contains("audit is down"), "{failed}");
+    assert_eq!(run_now(db, run.uuid).await.owner, Some(bob.0));
+    assert!(
+        !logs.text().contains("svs run ownership taken"),
+        "{}",
+        logs.text()
+    );
+
+    sqlx::raw_sql("DROP TRIGGER refuse_audit ON service.audit")
+        .execute(db.pool())
+        .await
+        .expect("mends the audit");
+    let result = a
+        .service
+        .take_svs_runs(admin, &[run.uuid], &from(run.uuid, "bob"), now())
+        .await
+        .expect("takes");
+    assert_eq!(result.done, [run.uuid]);
+    let text = logs.text();
+    let taken: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("svs run ownership taken"))
+        .collect();
+    let [line] = taken.as_slice() else {
+        panic!("one takeover record: {text}");
+    };
+    for field in [
+        format!("svs_run={}", run.uuid),
+        format!("actor={admin}"),
+        "previous_owner=\"bob\"".to_owned(),
+    ] {
+        assert!(line.contains(&field), "{field} in {line}");
+    }
+}
+
 /// `TestCancelAndClose.test_cancel`.
 #[tokio::test]
 async fn a_persons_cancel() {
