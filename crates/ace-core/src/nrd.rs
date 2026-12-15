@@ -122,12 +122,36 @@ pub struct Rebuild {
 /// How many domains go in one insert, ace3's `INSERT_BATCH_SIZE`.
 pub const INSERT_BATCH: usize = 10_000;
 
+/// Local `statement_timeout` for clearing `nrd.domains` at the start of a rebuild.
+///
+/// Clearing a populated table (~14M rows) can exceed the pool's 60-second default, while the
+/// `nrd_refresh` scheduled task has a 25-minute deadline. `Tx::with_settings` saves the
+/// transaction's timeout, applies this value locally for the delete, and restores the saved
+/// value before feed ingestion begins.
+const DELETE_STATEMENT_TIMEOUT: &str = "5min";
+
 impl Rebuild {
     pub async fn begin(db: &Db) -> Result<Rebuild, DbError> {
         let mut tx = db.begin().await?;
-        sqlx::query!("DELETE FROM nrd.domains")
-            .execute(tx.conn())
-            .await?;
+        let deleted = tx
+            .with_settings(&[("statement_timeout", DELETE_STATEMENT_TIMEOUT)], |tx| {
+                Box::pin(async move {
+                    sqlx::query!("DELETE FROM nrd.domains")
+                        .execute(tx.conn())
+                        .await?;
+                    Ok::<_, DbError>(())
+                })
+            })
+            .await;
+        if let Err(err) = deleted {
+            if let Err(rollback) = tx.rollback().await {
+                tracing::warn!(
+                    error = %rollback,
+                    "rolling back failed NRD rebuild transaction failed"
+                );
+            }
+            return Err(err);
+        }
         Ok(Rebuild { tx, attempt: false })
     }
 

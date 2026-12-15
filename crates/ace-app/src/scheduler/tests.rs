@@ -2769,6 +2769,83 @@ async fn nrd_refresh_verifies_certificates_and_runs_as_its_component() {
     );
 }
 
+/// When a rebuild clears `nrd.domains` and ingests the first feed, a later feed failure rolls the
+/// whole transaction back so the previous domains, count, and source metadata stay intact.
+#[tokio::test]
+async fn nrd_refresh_failed_feed_after_deletion_keeps_previous_list_intact() {
+    let fixture = Fixture::new().await;
+    let (base, feeds, _) = feed_server(false).await;
+    let refresher = crate::nrd::Refresher::new(&ace_sdk::NrdSection::default())
+        .expect("a client")
+        .without_backoff();
+    serve_feed(
+        &feeds,
+        "/first.txt",
+        "first.txt",
+        Some("\"first-1\""),
+        Some("Sat, 07 Nov 2026 10:00:00 GMT"),
+    );
+    serve_feed(
+        &feeds,
+        "/second.txt",
+        "second.txt",
+        Some("\"second-1\""),
+        Some("Sat, 07 Nov 2026 11:00:00 GMT"),
+    );
+    let section = nrd_section(&base, &[("/first.txt", &[]), ("/second.txt", &[])]);
+    let initial = refresher
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
+        .await
+        .expect("initial rebuild succeeds");
+    assert!(matches!(initial, crate::nrd::Refreshed::Rebuilt { .. }));
+
+    // Age past check_interval_hours, update the first feed so HEAD triggers a rebuild, and remove
+    // the second feed so it fails after DELETE FROM nrd.domains and after the first feed ingests.
+    age_nrd_state(fixture.db(), 25).await;
+    let before_domains = ace_core::nrd::domains(fixture.db()).await.expect("reads");
+    let before_state = ace_core::nrd::state(fixture.db())
+        .await
+        .expect("reads")
+        .expect("state present");
+    assert!(!before_domains.is_empty());
+    assert_eq!(before_state.row_count as usize, before_domains.len());
+
+    serve_feed(
+        &feeds,
+        "/first.txt",
+        "changed.txt",
+        Some("\"first-2\""),
+        Some("Sun, 08 Nov 2026 10:00:00 GMT"),
+    );
+    feeds
+        .lock()
+        .expect("unpoisoned")
+        .files
+        .remove("/second.txt");
+
+    let failed = refresher
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
+        .await;
+    assert!(
+        failed.is_err(),
+        "failing second feed must abort the refresh"
+    );
+
+    let after_domains = ace_core::nrd::domains(fixture.db()).await.expect("reads");
+    let after_state = ace_core::nrd::state(fixture.db())
+        .await
+        .expect("reads")
+        .expect("state present");
+    assert_eq!(after_domains, before_domains);
+    assert_eq!(after_state, before_state);
+
+    let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(fixture.db().pool())
+        .await
+        .expect("reads statement_timeout");
+    assert_eq!(timeout, "1min");
+}
+
 /// A root in `mode`, with a pass in progress or not.
 async fn root(db: &Db, mode: &str, in_progress: bool) -> uuid::Uuid {
     let id = uuid::Uuid::new_v4();
