@@ -18,6 +18,7 @@ mod end_statements;
 mod enqueue_batch;
 mod leases;
 mod listeners;
+mod nrd;
 mod queue;
 mod rate_limits;
 mod remediation_coverage;
