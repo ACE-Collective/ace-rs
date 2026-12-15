@@ -361,6 +361,7 @@ resource "aws_ecs_task_definition" "core" {
   }
 
   container_definitions = jsonencode(local.core_container_definitions)
+  skip_destroy          = contains(local.release_services, "core")
 
   tags = merge(local.common_tags, {
     Name = "${var.name_prefix}-core"
@@ -370,7 +371,7 @@ resource "aws_ecs_task_definition" "core" {
 resource "aws_ecs_service" "core" {
   name                               = "${var.name_prefix}-core"
   cluster                            = aws_ecs_cluster.main.id
-  task_definition                    = aws_ecs_task_definition.core.arn
+  task_definition                    = local.selected_task_definitions.core
   desired_count                      = var.core_desired_count
   launch_type                        = "FARGATE"
   enable_execute_command             = var.enable_ecs_exec
@@ -421,6 +422,7 @@ resource "aws_ecs_task_definition" "web" {
   }
 
   container_definitions = jsonencode(local.web_container_definitions)
+  skip_destroy          = contains(local.release_services, "web")
 
   tags = merge(local.common_tags, {
     Name = "${var.name_prefix}-web"
@@ -430,7 +432,7 @@ resource "aws_ecs_task_definition" "web" {
 resource "aws_ecs_service" "web" {
   name                               = "${var.name_prefix}-web"
   cluster                            = aws_ecs_cluster.main.id
-  task_definition                    = aws_ecs_task_definition.web.arn
+  task_definition                    = local.selected_task_definitions.web
   desired_count                      = var.web_desired_count
   launch_type                        = "FARGATE"
   deployment_minimum_healthy_percent = 50
