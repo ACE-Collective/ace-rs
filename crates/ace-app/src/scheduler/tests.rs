@@ -2989,8 +2989,9 @@ async fn nrd_refresh_reports_cleanup_failure_and_resumes_on_unchanged_run() {
 }
 
 /// Repeated failed or timed-out rebuilds do not accumulate generations: pre-rebuild reclamation
-/// cleans stale timed-out generations before allocating a new one, and both ingest DB errors and
-/// commit DB errors mark their unpublished generation abandoned and reclaim its rows immediately.
+/// cleans stale timed-out generations before `Rebuild::begin` allocates a new one, ingest and
+/// commit DB errors mark their unpublished generation abandoned and reclaim its rows immediately,
+/// and a successful rebuild merges pre- and post-rebuild reclaim reports.
 #[tokio::test]
 async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failures() {
     let fixture = Fixture::new().await;
@@ -3032,11 +3033,64 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
         .await
         .expect("backdates timed-out generation");
 
-    // 1. Trigger a DB error during ingest on the next rebuild (after feeding 1st URL, fail 2nd).
     serve_feed(&feeds, "/second.txt", "changed.txt", Some("\"v2\""), None);
     let two_feeds = nrd_section(&base, &[("/first.txt", &[]), ("/second.txt", &[])]);
+
+    // 1. Fail `Rebuild::begin` before any post-error `reclaim_after_run` runs so only pre-rebuild
+    // reclamation can abandon and clean `timed_out_gen`.
     sqlx::raw_sql(
-        r#"CREATE TABLE public.nrd_fail_second_insert (calls integer NOT NULL DEFAULT 0);
+        r#"CREATE FUNCTION public.nrd_fail_begin_fn() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'simulated begin db error';
+           END;
+           $$;
+           CREATE TRIGGER nrd_fail_begin
+           BEFORE INSERT ON nrd.generations
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_fail_begin_fn();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs begin failure trigger");
+
+    let begin_err = refresher
+        .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
+        .await
+        .expect_err("Rebuild::begin DB failure must fail refresh");
+    assert!(
+        begin_err.contains("simulated begin db error"),
+        "{begin_err}"
+    );
+    let (timed_out_status, timed_out_cleaned): (String, bool) =
+        sqlx::query_as("SELECT status, cleaned_at IS NOT NULL FROM nrd.generations WHERE id = $1")
+            .bind(timed_out_gen)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("reads timed-out generation state");
+    assert_eq!(
+        timed_out_status, "abandoned",
+        "pre-rebuild reclaim must abandon stale generation before Rebuild::begin"
+    );
+    assert!(
+        timed_out_cleaned,
+        "pre-rebuild reclaim must clean stale generation before Rebuild::begin"
+    );
+    let timed_out_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id = $1")
+            .bind(timed_out_gen)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("counts timed-out rows");
+    assert_eq!(
+        timed_out_rows, 0,
+        "pre-rebuild reclaim must delete stale generation rows before Rebuild::begin"
+    );
+
+    // 2. Drop begin trigger and trigger a DB error during ingest (after feeding 1st URL, fail 2nd).
+    sqlx::raw_sql(
+        r#"DROP TRIGGER nrd_fail_begin ON nrd.generations;
+           CREATE TABLE public.nrd_fail_second_insert (calls integer NOT NULL DEFAULT 0);
            INSERT INTO public.nrd_fail_second_insert VALUES (0);
            CREATE FUNCTION public.nrd_fail_second_insert_fn() RETURNS trigger
            LANGUAGE plpgsql AS $$
@@ -3082,8 +3136,8 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
         "expected ERROR log with generation_id and url on ingest DB failure, got:\n{ingest_logs}"
     );
 
-    // Both the earlier timed-out generation and the ingest-failed generation must be abandoned and
-    // cleaned (zero uncleaned non-live generations and zero rows outside live_gen).
+    // The ingest-failed generation must be abandoned and cleaned (zero uncleaned non-live
+    // generations and zero rows outside live_gen).
     let uncleaned_non_live: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM nrd.generations WHERE id <> $1 AND cleaned_at IS NULL",
     )
@@ -3093,7 +3147,7 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
     .expect("counts uncleaned non-live generations");
     assert_eq!(
         uncleaned_non_live, 0,
-        "timed-out and ingest-failed generations must both be reclaimed"
+        "ingest-failed generation must be reclaimed"
     );
     let non_live_rows: i64 =
         sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1")
@@ -3103,7 +3157,7 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
             .expect("counts non-live rows");
     assert_eq!(non_live_rows, 0);
 
-    // 2. Drop ingest trigger and fail `rebuild.commit` with a DB error on `UPDATE nrd.state`.
+    // 3. Drop ingest trigger and fail `rebuild.commit` with a DB error on `UPDATE nrd.state`.
     sqlx::raw_sql(
         r#"DROP TRIGGER nrd_fail_second_insert ON nrd.generation_domains;
            CREATE FUNCTION public.nrd_fail_state_update_fn() RETURNS trigger
@@ -3166,6 +3220,54 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
             .expect("active intact"),
         Some(live_gen)
     );
+
+    // 4. Drop commit trigger, leave a stale timed-out generation, and run a successful rebuild:
+    // the returned ReclaimReport must merge pre-rebuild and post-publish reclamation.
+    sqlx::raw_sql("DROP TRIGGER nrd_fail_state_update ON nrd.state")
+        .execute(fixture.db().pool())
+        .await
+        .expect("drops commit failure trigger");
+
+    let mut stale_before_success = ace_core::nrd::Rebuild::begin(fixture.db())
+        .await
+        .expect("begins stale gen before success");
+    let stale_before_success_id = stale_before_success.generation_id();
+    stale_before_success
+        .add(&[
+            "stale-success-1.example".to_owned(),
+            "stale-success-2.example".to_owned(),
+        ])
+        .await
+        .expect("adds stale rows");
+    drop(stale_before_success);
+    sqlx::query("UPDATE nrd.generations SET updated_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(stale_before_success_id)
+        .execute(fixture.db().pool())
+        .await
+        .expect("backdates stale generation");
+
+    let rebuilt = refresher
+        .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
+        .await
+        .expect("rebuild succeeds after triggers are removed");
+    let crate::nrd::Refreshed::Rebuilt {
+        generation_id: published_gen,
+        reclaimed,
+        cleanup_error,
+        ..
+    } = rebuilt
+    else {
+        panic!("expected Rebuilt, got {rebuilt:?}");
+    };
+    assert_ne!(published_gen, live_gen);
+    assert_eq!(cleanup_error, None);
+    let report = reclaimed.expect("merged reclaim report present");
+    assert_eq!(report.stale_abandoned, vec![stale_before_success_id]);
+    let reclaimed_ids: Vec<i64> = report.generations.iter().map(|g| g.generation_id).collect();
+    assert_eq!(reclaimed_ids, vec![stale_before_success_id, live_gen]);
+    assert_eq!(report.rows_deleted, 13);
+    assert_eq!(report.batches, 2);
+    assert!(!report.more);
 }
 
 /// Running `nrd_refresh` through the scheduler records cleanup failures in `scheduler.runs`
