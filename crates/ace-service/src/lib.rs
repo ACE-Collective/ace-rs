@@ -1220,11 +1220,16 @@ impl Service {
             _ => found.owner_id,
         };
         if let Some(from) = &taken_from {
-            tracing::info!(
-                alert_uuid = %root, alert_owner = from.username,
-                new_owner = owner_after.map(|owner| owner.to_string()), changed_by = %by,
-                "alert ownership taken"
-            );
+            // the disposition, its comment and its audit row can still fail and roll the take back
+            let alert_owner = from.username.clone();
+            let new_owner = owner_after.map(|owner| owner.to_string());
+            let changed_by = by.to_string();
+            tx.after_commit(move || {
+                tracing::info!(
+                    alert_uuid = %root, alert_owner, new_owner, changed_by = %changed_by,
+                    "alert ownership taken"
+                );
+            });
         }
         let mode = sqlx::query_scalar!(
             "UPDATE analysis.roots

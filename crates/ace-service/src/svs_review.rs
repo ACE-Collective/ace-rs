@@ -227,8 +227,9 @@ fn claim(owner: Option<&Owner>, user: Uuid) -> Claim {
 }
 
 /// Makes the person the run's owner, in the caller's transaction, and records it: ace3's `_take`.
+/// The log record waits for the commit, since the rest of the caller's transaction can roll it back.
 async fn take(
-    conn: &mut PgConnection,
+    tx: &mut Tx<'_>,
     run: &Loaded,
     user: Uuid,
     actor: &Actor,
@@ -240,10 +241,10 @@ async fn take(
         run.id,
         user
     )
-    .execute(&mut *conn)
+    .execute(tx.conn())
     .await?;
     add_event(
-        conn,
+        tx.conn(),
         run.id,
         "ownership_taken",
         actor,
@@ -253,11 +254,16 @@ async fn take(
         now,
     )
     .await?;
-    tracing::info!(
-        svs_run = %run.run.uuid, svs_test = %run.run.test_guid, svs_marker = run.run.marker,
-        actor = %actor, previous_owner = from,
-        "svs run ownership taken"
-    );
+    let (svs_run, svs_test) = (run.run.uuid, run.run.test_guid);
+    let svs_marker = run.run.marker.clone();
+    let actor = actor.to_string();
+    let previous_owner = from.map(str::to_owned);
+    tx.after_commit(move || {
+        tracing::info!(
+            svs_run = %svs_run, svs_test = %svs_test, svs_marker, actor = %actor, previous_owner,
+            "svs run ownership taken"
+        );
+    });
     Ok(())
 }
 
@@ -526,7 +532,7 @@ impl Service {
             }
         };
         if let Some(from_owner) = taking {
-            take(tx.conn(), &loaded, user, actor, from_owner, now).await?;
+            take(tx, &loaded, user, actor, from_owner, now).await?;
         }
         let username = username_of(tx.conn(), user).await?;
         let taken = || -> Result<Change, ServiceError> {
@@ -858,7 +864,7 @@ impl Service {
                             return Ok(Audited::unchanged(ReviewOutcome::Owned { owner }));
                         }
                         Claim::Take(from) => {
-                            take(tx.conn(), &loaded, user, actor, Some(&from), now).await?;
+                            take(tx, &loaded, user, actor, Some(&from), now).await?;
                             Some(from)
                         }
                         Claim::Mine | Claim::Free => None,
