@@ -97,6 +97,11 @@ run "bootstrap" {
     )
     error_message = "With no release, Terraform selects both revisions and the configured tag."
   }
+
+  assert {
+    condition     = aws_ecs_task_definition.core.skip_destroy != true && aws_ecs_task_definition.web.skip_destroy != true
+    error_message = "Bootstrap must let Terraform deregister replaced revisions."
+  }
 }
 
 run "direct_release_keeps_b" {
@@ -131,6 +136,11 @@ run "direct_release_keeps_b" {
       jsondecode(aws_ecs_task_definition.web.container_definitions)[0].image == var.application_release.images.ace
     )
     error_message = "Keep the active service revisions and build both task templates with B."
+  }
+
+  assert {
+    condition     = aws_ecs_task_definition.core.skip_destroy && aws_ecs_task_definition.web.skip_destroy
+    error_message = "Both release-managed templates must survive replacement for rollback."
   }
 }
 
@@ -189,6 +199,17 @@ run "mutable_tag" {
   expect_failures = [var.application_release]
 }
 
+run "truncated_digest" {
+  command = plan
+  variables {
+    application_release = merge(var.release, {
+      template_sha256 = run.bootstrap.application_task_template_sha256
+      images          = merge(var.release.images, { scanners = "example.com/scanners@sha256:abc" })
+    })
+  }
+  expect_failures = [var.application_release]
+}
+
 run "wrong_task_family" {
   command = plan
   variables {
@@ -239,6 +260,26 @@ run "stale_revision" {
   expect_failures = [data.aws_ecs_service.active["web"]]
 }
 
+run "inactive_revision" {
+  command = plan
+  variables {
+    application_release = merge(var.release, { template_sha256 = run.bootstrap.application_task_template_sha256 })
+  }
+
+  override_data {
+    target = data.aws_ecs_task_definition.active["core"]
+    values = {
+      status                = "INACTIVE"
+      arn                   = "arn:aws:ecs:us-east-2:123456789012:task-definition/ace-rs-test-core:11"
+      container_definitions = <<-JSON
+        [{"name":"core","image":"example.com/ace@sha256:2a0b6287a0e65cff2844cf0887b1c19d960385071c4a0da3d90cfea2c3824e3f"}]
+      JSON
+    }
+  }
+
+  expect_failures = [data.aws_ecs_task_definition.active["core"]]
+}
+
 run "wrong_active_image" {
   command = plan
   variables {
@@ -255,6 +296,16 @@ run "unacknowledged_template_change" {
   variables {
     application_release = merge(var.release, { template_sha256 = run.bootstrap.application_task_template_sha256 })
     core_cpu            = 512
+  }
+  expect_failures = [var.apply_task_templates]
+}
+
+run "approval_includes_unchanged_web" {
+  command = plan
+  variables {
+    application_release  = merge(var.release, { template_sha256 = run.bootstrap.application_task_template_sha256 })
+    core_cpu             = 512
+    apply_task_templates = ["core", "web"]
   }
   expect_failures = [var.apply_task_templates]
 }
@@ -308,5 +359,10 @@ run "external_ace_stays_with_terraform" {
       aws_lambda_function.pool["parsers"].image_uri == var.application_release.images.parsers
     )
     error_message = "The ace override leaves service revisions and scheduler with Terraform."
+  }
+
+  assert {
+    condition     = aws_ecs_task_definition.core.skip_destroy != true && aws_ecs_task_definition.web.skip_destroy != true
+    error_message = "An external ace image must let Terraform deregister replaced revisions."
   }
 }
