@@ -49,7 +49,8 @@ nextest, doctests, `ace-wall-clock`, `tools/sqlx-check`, and `ace-layering` unde
 and caches the passing `checks.txt` for `/ace-review` reuse), plus `bin/check-coexistence` if
 `compose*.yaml` or `docker/` changed, `terraform validate && terraform test` if `deploy/aws/`
 changed, and `python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <path>` on the
-host (or `$F checks TICKET --repo <name>` for a site workspace).
+host (or `$F checks TICKET --repo <name>` for a site workspace with a Cargo workspace; in one
+without, `$F verify` already runs its `.factory/config.toml` checks).
 
 - A clean text rebase over overlapping files can still fail compilation or tests. Fix mechanical
   fallout (imports, renamed helpers, regenerated `.sqlx/` data) and fold it into the branch cleanly.

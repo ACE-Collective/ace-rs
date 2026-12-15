@@ -85,7 +85,8 @@ Before pushing, run every check that applies through `dev_exec` (and on the host
   - `python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <worktree>` on the host
     until it prints `nothing found` (or only leads with an explicit justification comment)
 - **Site workspace:**
-  - `$F checks TICKET --repo <name>` (runs the site's `.factory/config.toml` checks)
+  - `$F checks TICKET --repo <name>` (runs the site's `.factory/config.toml` checks; skip it in a
+    site with no root `Cargo.toml`, where `$F verify` in step 6 runs the same checks)
   - `python3 .agents/skills/ace-review/scripts/prepare.py --check --repo <worktree>`
 
 Check Docker disk space first (`docker run --rm alpine:3.24.2 df -h /`) if running heavy builds or

@@ -123,8 +123,9 @@ Start the checks first; they are the slow part.
   migration, a query macro or `.sqlx/`, and the layering check when it changes a `Cargo.toml`. A
   failed step doesn't stop the rest. Exit 3 means the dev container isn't running. A site
   repository with no root `Cargo.toml` (its Terraform, say) runs its `.factory/config.toml`
-  `[[check]]` commands instead, each over the changed files its `paths` match, and fails with
-  `exit[checks]=2` when it has none.
+  `[[check]]` commands instead, over the whole change: `{changed}` in a command becomes the
+  changed files its `paths` match and `{deleted}` the removed ones. A check that matches none is
+  skipped, and a repository with no checks fails with `exit[checks]=2`.
 - **Coverage** is off by default. `make coverage` builds the whole workspace instrumented: about 23
   minutes and 23 GB of Docker's disk. With `--coverage`, `checks.sh` also runs the tests in scope under
   `cargo llvm-cov` (skipping the tests `make coverage` skips), writes `$B/coverage.lcov`, and cleans the

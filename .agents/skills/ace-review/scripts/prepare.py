@@ -366,46 +366,57 @@ def wall_clock_step_inner(repo: str, packages: dict, rust_files: list[str]) -> s
             f"-p ace-wall-clock --target-dir \"${{CARGO_TARGET_DIR:-target}}/ace-wall-clock\" -- {files}'")
 
 
-def check_commands(checks: list[dict], changed: list[str]) -> list[dict]:
-    """A site's `.factory/config.toml` checks as commands: `{changed}` becomes the changed files a
-    check's `paths` patterns match (all of them without `paths`), and a check whose patterns match
-    none is skipped."""
+def check_commands(checks: list[dict], changed: list[str], deleted: list[str] | None = None) -> list[dict]:
+    """A site's `.factory/config.toml` checks as commands. `{changed}` becomes the changed files
+    that still exist and `{deleted}` the ones a change removed (a rename's old path included), each
+    narrowed to what the check's `paths` patterns match. A check whose patterns match none of the
+    files it asks for (deleted ones only when its command has `{deleted}`) is skipped."""
+    def matching(files: list[str], check: dict) -> list[str]:
+        return [f for f in files if any(fnmatch.fnmatch(f, p) for p in check["paths"])] if check.get("paths") else files
+
     planned = []
     for check in checks:
-        files = [f for f in changed if any(fnmatch.fnmatch(f, p) for p in check["paths"])] if check.get("paths") else changed
-        if check.get("paths") and not files:
+        files = matching(changed, check)
+        gone = matching(deleted or [], check) if "{deleted}" in check["command"] else []
+        if check.get("paths") and not files and not gone:
             planned.append({"name": check["name"], "skipped": "it changes none of " + ", ".join(check["paths"])})
             continue
-        planned.append({"name": check["name"], "command": check["command"].replace("{changed}", " ".join(shlex.quote(f) for f in files))})
+        command = check["command"].replace("{changed}", " ".join(shlex.quote(f) for f in files))
+        planned.append({"name": check["name"], "command": command.replace("{deleted}", " ".join(shlex.quote(f) for f in gone))})
     return planned
 
 
-def site_check_steps(repo: str, changed_files: list[str]) -> list[str]:
+def site_check_steps(repo: str, changed_files: list[str], deleted_files: list[str]) -> list[str]:
     """The steps of a repo with no Cargo workspace (a site's Terraform, say): its own
     `.factory/config.toml` checks, since the cargo steps have nothing to run on."""
     try:
         config = tomllib.loads(read_file(os.path.join(repo, ".factory", "config.toml")) or "")
     except tomllib.TOMLDecodeError as e:
-        return [f"echo {shlex.quote(f'exit[checks]=2: .factory/config.toml does not parse: {e}')}"]
+        return ["echo '== checks: .factory/config.toml'",
+                f"echo {shlex.quote(f'exit[checks]=2: .factory/config.toml does not parse: {e}')}"]
     checks = config.get("check", [])
     if not checks:
         return ["echo '== checks: none'",
                 "echo 'exit[checks]=2: no Cargo.toml and no [[check]] in .factory/config.toml'"]
     steps = []
-    for check in check_commands(checks, changed_files):
+    for check in check_commands(checks, changed_files, deleted_files):
         if "skipped" in check:
             note = f"== {check['name']}: skipped, {check['skipped']}"
             steps.append(f"echo {shlex.quote(note)}")
         else:
             steps.append(f"step {shlex.quote(check['name'])} sh -c {shlex.quote(check['command'])}")
+    if not any(step.startswith("step ") for step in steps):
+        # checks_text_passed wants at least one exit line, and skipping every check is a pass
+        steps.append("echo 'exit[checks]=0: every check skipped'")
     return steps
 
 
 def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dict, packages: dict,
                   sql: bool, manifests: bool, coverage: bool, rust_files: list[str],
-                  changed_files: list[str] | None = None) -> str:
+                  changed_files: list[str] | None = None, deleted_files: list[str] | None = None) -> str:
     """The checks, as a POSIX sh script run on the host from anywhere. A repo with no Cargo
-    workspace runs its `.factory/config.toml` checks over `changed_files` instead of cargo's.
+    workspace runs its `.factory/config.toml` checks over `changed_files` and `deleted_files`
+    instead of cargo's.
 
     Acquires one bounded flock on ${CARGO_TARGET_DIR:-/workspace/target}/.ace-build.lock for
     the entire container check sequence so concurrent worktrees serialize cleanly without
@@ -432,7 +443,7 @@ def checks_script(repo: str, out: str, number: int, exec_prefix: str, scope: dic
     ]
     cargo = os.path.isfile(os.path.join(repo, "Cargo.toml"))
     if not cargo:
-        inner += site_check_steps(repo, changed_files or [])
+        inner += site_check_steps(repo, changed_files or [], deleted_files or [])
     else:
         inner += [
             'step disk sh -c \'df -h "${CARGO_TARGET_DIR:-target}"\'',
@@ -1850,7 +1861,7 @@ def record_bundle_checks(bundle: str, state_dir: str | None = None) -> dict | No
 def run_verify(repo: str, state_dir: str, kind: str, tree: str, merge_base: str, head: str,
                exec_prefix: str | None, scope: dict, packages: dict, touches_sql: bool,
                touches_manifests: bool, rust_files: list[str], no_cache: bool,
-               changed_files: list[str] | None = None) -> int:
+               changed_files: list[str] | None = None, deleted_files: list[str] | None = None) -> int:
     """Run checks.sh for the current worktree and record a verified check entry when all steps pass."""
     if not exec_prefix:
         print(json.dumps({"ok": False, "error": "no dev service found; pass --exec"}, indent=2))
@@ -1868,7 +1879,8 @@ def run_verify(repo: str, state_dir: str, kind: str, tree: str, merge_base: str,
         script_path = os.path.join(tmp, "checks.sh")
         with open(script_path, "w", encoding="utf-8") as fp:
             fp.write(checks_script(repo, tmp, 0, exec_prefix, scope, packages,
-                                   touches_sql, touches_manifests, False, rust_files, changed_files))
+                                   touches_sql, touches_manifests, False, rust_files, changed_files,
+                                   deleted_files))
         proc = subprocess.run(["sh", script_path], cwd=repo, capture_output=True, text=True, errors="replace")
         checks_text = proc.stdout + (f"\n{proc.stderr}" if proc.stderr else "")
     passed = checks_text_passed(checks_text)
@@ -1989,11 +2001,12 @@ def main() -> None:
     exec_prefix = args.exec_prefix or dev_exec(repo)
     rust_files = sorted(p for status, _, p in changed if status[0] != "D" and p.endswith(".rs"))
     kept_files = sorted(p for status, _, p in changed if status[0] != "D")
+    deleted_files = sorted({old for status, old, _ in changed if status[0] in "DR"})
 
     if args.verify:
         sys.exit(run_verify(repo, state_dir, kind, tree, merge_base, head, exec_prefix,
                             full_scope, packages, touches_sql, touches_manifests, rust_files, args.no_cache,
-                            kept_files))
+                            kept_files, deleted_files))
 
     label = f"range-{args.range}" if args.range else (branch if branch != "HEAD" else head[:12])
     state = os.path.join(state_dir, safe_name(f"{os.path.basename(repo)}-{label}"))
@@ -2028,12 +2041,14 @@ def main() -> None:
             if line[:1] in "+-" and not line.startswith(("+++", "---")))
         checks_manifests = any(p == "Cargo.toml" or p.endswith("/Cargo.toml") for p in delta_paths)
         checks_rust = sorted(p for status, _, p in delta_changed if status[0] != "D" and p.endswith(".rs"))
-        checks_files = sorted(p for status, _, p in delta_changed if status[0] != "D")
     else:
         checks_sql = touches_sql
         checks_manifests = touches_manifests
         checks_rust = rust_files
-        checks_files = kept_files
+    # A repository without Cargo runs its site checks over the whole change, never a fix round's
+    # delta: the verified-checks cache keys on the package scope, which is empty for both, so a
+    # delta's pass would otherwise be reused as the whole change's.
+    checks_files, checks_deleted = kept_files, deleted_files
 
     # a range of commits that aren't checked out can't be tested where they'd run
     testable = include_worktree or head == git(repo, "rev-parse", "HEAD").strip()
@@ -2041,7 +2056,8 @@ def main() -> None:
     checks_verified_at = None
     if exec_prefix and testable:
         write(out, "checks.sh", checks_script(repo, out, number, exec_prefix, scope, packages, checks_sql,
-                                              checks_manifests, args.coverage, checks_rust, checks_files))
+                                              checks_manifests, args.coverage, checks_rust, checks_files,
+                                              checks_deleted))
         existing_checks_path = os.path.join(out, "checks.txt")
         if resumed and not args.coverage and not args.no_cache:
             existing_checks = read_file(existing_checks_path) or ""

@@ -125,6 +125,47 @@ class BuildLockScriptTests(unittest.TestCase):
         self.assertFalse(prepare.checks_text_passed(
             "== checks: none\nexit[checks]=2: no Cargo.toml and no [[check]] in .factory/config.toml\n== done\n"))
 
+    def _site_script(self, config: str, changed: list[str], deleted: list[str] | None = None) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, ".factory"))
+            with open(os.path.join(tmp, ".factory", "config.toml"), "w", encoding="utf-8") as fp:
+                fp.write(config)
+            scope = {"workspace": False, "packages": [], "changed": [], "outside": [], "reason": "test"}
+            return prepare.checks_script(
+                tmp, "/tmp/out", 1, "docker compose exec -T -e CI=true dev", scope, {},
+                sql=False, manifests=False, coverage=False, rust_files=[],
+                changed_files=changed, deleted_files=deleted or [],
+            )
+
+    def _run_inner(self, script: str) -> str:
+        """The script's container steps, run by a local sh in place of the dev container."""
+        inner = script.split("<<'ACE_CHECKS_EOF'\n", 1)[1].split("ACE_CHECKS_EOF\n", 1)[0]
+        result = subprocess.run(["sh", "-s"], input=inner + "echo '== done'\n", capture_output=True, text=True)
+        return result.stdout
+
+    def test_site_checks_pass_when_every_check_is_skipped(self) -> None:
+        script = self._site_script('[[check]]\nname = "validate"\ncommand = "false {changed}"\npaths = ["*.tf"]\n',
+                                   ["README.md"])
+        output = self._run_inner(script)
+        self.assertIn("== validate: skipped", output)
+        self.assertIn("exit[checks]=0", output)
+        self.assertTrue(prepare.checks_text_passed(output))
+
+    def test_site_checks_fail_when_the_config_does_not_parse(self) -> None:
+        script = self._site_script("bad = [\n", ["main.tf"])
+        self.assertNotIn("cargo", script)
+        output = self._run_inner(script)
+        self.assertIn("exit[checks]=2", output)
+        self.assertIn("does not parse", output)
+        self.assertFalse(prepare.checks_text_passed(output))
+
+    def test_a_site_check_that_asks_for_deleted_files_runs_when_a_change_only_deletes(self) -> None:
+        config = ('[[check]]\nname = "fmt"\ncommand = "fmt {changed}"\npaths = ["*.tf"]\n\n'
+                  '[[check]]\nname = "validate"\ncommand = "validate {changed} {deleted}"\npaths = ["*.tf"]\n')
+        script = self._site_script(config, ["README.md"], deleted=["modules/a/outputs.tf"])
+        self.assertIn("== fmt: skipped", script)
+        self.assertIn("step validate sh -c 'validate  modules/a/outputs.tf'", script)
+
     def test_check_commands_fill_in_the_changed_files_a_check_matches(self) -> None:
         planned = prepare.check_commands(
             [{"name": "v", "command": "v {changed}", "paths": ["*.tf"]}, {"name": "all", "command": "a {changed}"}],

@@ -1165,11 +1165,15 @@ def ticket_base_check(ctx: Context, ref: str, repo_name: str) -> dict:
     return {"repo": repo_name, **base_check(path, head, base_branch(repo["path"]))}
 
 
-def changed_files(repo_path: str, base: str) -> list[str]:
+def changed_files(repo_path: str, base: str) -> tuple[list[str], list[str]]:
+    """The files a worktree's change keeps (untracked ones included) and the ones it removes,
+    a rename's old path among them."""
     merge_base = git(repo_path, "merge-base", "HEAD", f"origin/{base}").strip()
     changed = set(git(repo_path, "diff", "--name-only", "--diff-filter=d", merge_base).split())
     changed |= set(git(repo_path, "ls-files", "--others", "--exclude-standard").split())
-    return sorted(changed)
+    deleted = set(git(repo_path, "diff", "--name-only", "--diff-filter=D", "--no-renames", merge_base).split())
+    deleted -= changed
+    return sorted(changed), sorted(deleted)
 
 
 def run_checks(ctx: Context, ref: str, repo_name: str) -> dict:
@@ -1185,7 +1189,8 @@ def run_checks(ctx: Context, ref: str, repo_name: str) -> dict:
         raise FactoryError(f"{repo_name} has no running dev container with {wt} mounted")
     git(wt, "fetch", "--quiet", "origin", base_branch(repo["path"]))
     results = []
-    for check in check_commands(repo["config"].get("check", []), changed_files(wt, base_branch(repo["path"]))):
+    kept, deleted = changed_files(wt, base_branch(repo["path"]))
+    for check in check_commands(repo["config"].get("check", []), kept, deleted):
         if "skipped" in check:
             results.append(check)
             continue
