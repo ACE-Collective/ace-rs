@@ -3056,13 +3056,27 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
     .await
     .expect("installs ingest failure trigger");
 
+    let logs = ace_testkit::LogCapture::this_thread();
     let ingest_err = refresher
         .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
         .await
         .expect_err("ingest DB failure must fail refresh");
+    let ingest_logs = logs.text();
+    drop(logs);
     assert!(
         ingest_err.contains("simulated ingest db error"),
         "{ingest_err}"
+    );
+    let expected_second_url = format!("{base}/second.txt");
+    assert!(
+        ingest_logs.lines().any(|line| {
+            line.contains("ERROR")
+                && line.contains("nrd_rebuild")
+                && line.contains("generation_id=")
+                && line.contains(&format!("url={expected_second_url}"))
+                && line.contains("simulated ingest db error")
+        }),
+        "expected ERROR log with generation_id and url on ingest DB failure, got:\n{ingest_logs}"
     );
 
     // Both the earlier timed-out generation and the ingest-failed generation must be abandoned and
@@ -3105,13 +3119,25 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
     .await
     .expect("installs commit failure trigger");
 
+    let logs = ace_testkit::LogCapture::this_thread();
     let commit_err = refresher
         .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
         .await
         .expect_err("commit DB failure must fail refresh");
+    let commit_logs = logs.text();
+    drop(logs);
     assert!(
         commit_err.contains("simulated commit db error"),
         "{commit_err}"
+    );
+    assert!(
+        commit_logs.lines().any(|line| {
+            line.contains("ERROR")
+                && line.contains("nrd_rebuild")
+                && line.contains("generation_id=")
+                && line.contains("simulated commit db error")
+        }),
+        "expected ERROR log with generation_id on commit DB failure, got:\n{commit_logs}"
     );
 
     let uncleaned_after_commit_err: i64 = sqlx::query_scalar(

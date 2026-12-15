@@ -34,6 +34,7 @@ use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG, LAST_MODIFIED};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use sha2::Digest;
+use tracing::Instrument;
 
 /// The longest one fetch of a feed may take, from connect to the end of its body.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -236,70 +237,86 @@ impl Refresher {
             .await
             .map_err(|e| e.to_string())?;
         let generation_id = rebuild.generation_id();
-        let mut sources = Vec::new();
-        for list in &section.url_lists {
-            match self.ingest(&mut rebuild, list).await {
-                Ok(Some(source)) => {
-                    if source.fetched_from != list.url {
-                        tracing::warn!(
-                            generation_id,
-                            primary_url = %list.url,
-                            fetched_from = %source.fetched_from,
-                            "primary NRD feed URL failed; fell back to backup"
-                        );
+        let span = tracing::info_span!("nrd_rebuild", generation_id);
+        async move {
+            let mut sources = Vec::new();
+            for list in &section.url_lists {
+                match self.ingest(&mut rebuild, list).await {
+                    Ok(Some(source)) => {
+                        if source.fetched_from != list.url {
+                            tracing::warn!(
+                                generation_id,
+                                primary_url = %list.url,
+                                fetched_from = %source.fetched_from,
+                                "primary NRD feed URL failed; fell back to backup"
+                            );
+                        }
+                        sources.push(source);
                     }
-                    sources.push(source);
+                    Ok(None) => {
+                        tracing::error!(
+                            generation_id,
+                            url = %list.url,
+                            "all URLs (primary + backups) failed for NRD list; aborting refresh"
+                        );
+                        abort_rebuild(rebuild).await;
+                        // Best-effort reclaim of the just-abandoned generation; reclaim_after_run
+                        // already logs any cleanup error at ERROR, and the feed failure error wins.
+                        let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
+                        return Err(format!(
+                            "every URL of the list {} failed, so the list is as it was",
+                            list.url
+                        ));
+                    }
+                    Err(err) => {
+                        tracing::error!(
+                            generation_id,
+                            url = %list.url,
+                            error = %err,
+                            "ingesting NRD feed into generation failed"
+                        );
+                        abort_rebuild(rebuild).await;
+                        // Best-effort reclaim of the just-abandoned generation; reclaim_after_run
+                        // already logs any cleanup error at ERROR, and the ingest error wins.
+                        let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
+                        return Err(err);
+                    }
                 }
-                Ok(None) => {
+            }
+            let state = match rebuild.commit(config_hash, sources).await {
+                Ok(state) => state,
+                Err(e) => {
                     tracing::error!(
                         generation_id,
-                        url = %list.url,
-                        "all URLs (primary + backups) failed for NRD list; aborting refresh"
+                        error = %e,
+                        "committing NRD generation failed"
                     );
-                    abort_rebuild(rebuild).await;
-                    // Best-effort reclaim of the just-abandoned generation; reclaim_after_run
-                    // already logs any cleanup error at ERROR, and the feed failure error wins.
+                    // Best-effort reclaim of the generation commit marked abandoned; reclaim_after_run
+                    // already logs any cleanup error at ERROR, and the commit error wins.
                     let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
-                    return Err(format!(
-                        "every URL of the list {} failed, so the list is as it was",
-                        list.url
-                    ));
+                    return Err(format!("recording the list: {e}"));
                 }
-                Err(err) => {
-                    abort_rebuild(rebuild).await;
-                    // Best-effort reclaim of the just-abandoned generation; reclaim_after_run
-                    // already logs any cleanup error at ERROR, and the ingest error wins.
-                    let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
-                    return Err(err);
-                }
-            }
+            };
+            tracing::info!(
+                generation_id,
+                row_count = state.row_count,
+                lists = state.sources.len(),
+                duration_ms = started.elapsed().as_millis() as u64,
+                "NRD refresh completed"
+            );
+            let (post_reclaimed, cleanup_error) =
+                reclaim_after_run(service, actor, Some(generation_id)).await;
+            let reclaimed = merge_reclaim_reports(pre_reclaimed, post_reclaimed);
+            Ok(Refreshed::Rebuilt {
+                reason,
+                generation_id,
+                state,
+                reclaimed,
+                cleanup_error,
+            })
         }
-        let state = match rebuild.commit(config_hash, sources).await {
-            Ok(state) => state,
-            Err(e) => {
-                // Best-effort reclaim of the generation commit marked abandoned; reclaim_after_run
-                // already logs any cleanup error at ERROR, and the commit error wins.
-                let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
-                return Err(format!("recording the list: {e}"));
-            }
-        };
-        tracing::info!(
-            generation_id,
-            row_count = state.row_count,
-            lists = state.sources.len(),
-            duration_ms = started.elapsed().as_millis() as u64,
-            "NRD refresh completed"
-        );
-        let (post_reclaimed, cleanup_error) =
-            reclaim_after_run(service, actor, Some(generation_id)).await;
-        let reclaimed = merge_reclaim_reports(pre_reclaimed, post_reclaimed);
-        Ok(Refreshed::Rebuilt {
-            reason,
-            generation_id,
-            state,
-            reclaimed,
-            cleanup_error,
-        })
+        .instrument(span)
+        .await
     }
 
     /// ace3's `_ingest_one_list`: the list's domains from its primary URL or the first backup that
