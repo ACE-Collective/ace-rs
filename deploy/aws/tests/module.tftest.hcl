@@ -424,6 +424,9 @@ run "application_targets_match_the_example_and_carry_no_configuration" {
         extra_env   = { SENTINEL_POOL = "SENTINEL-pool-env" }
         secret_arns = ["arn:aws:secretsmanager:us-east-2:123456789012:secret:SENTINEL-pool-secret"]
       }
+      enrichers = {
+        image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/site-enricher:SENTINEL-pool-image"
+      }
     }
 
     collectors = {
@@ -435,6 +438,9 @@ run "application_targets_match_the_example_and_carry_no_configuration" {
       }
       feed = {
         enabled = false
+      }
+      archive = {
+        image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/site-archiver:SENTINEL-collector-image"
       }
     }
 
@@ -455,6 +461,9 @@ run "application_targets_match_the_example_and_carry_no_configuration" {
       aws_lambda_function.collector["email"].image_uri == "${aws_ecr_repository.this["site-collectors"].repository_url}:release-1" &&
       aws_lambda_function.collector["feed"].image_uri == "${aws_ecr_repository.this["ace"].repository_url}:release-1" &&
       aws_lambda_function.hunt["default"].image_uri == var.hunts["default"].image_uri &&
+      aws_lambda_function.extra_pool["enrichers"].image_uri == var.extra_pools["enrichers"].image_uri &&
+      aws_lambda_function.extra_pool["remediators"].image_uri == "${aws_ecr_repository.this["lookups"].repository_url}:release-1" &&
+      aws_lambda_function.collector["archive"].image_uri == var.collectors["archive"].image_uri &&
       aws_lambda_function.pool["sandbox"].image_uri == var.image_uris.sandbox &&
       aws_lambda_function.pool["scanners"].environment[0].variables["ACE_RS_SCANNER_IMAGE_ID"] == aws_lambda_function.pool["scanners"].image_uri
     )
@@ -494,12 +503,17 @@ run "application_targets_match_the_example_and_carry_no_configuration" {
     error_message = "examples/application-targets.v1.json must match the output for its inputs"
   }
 
-  # An external override is externally managed and has no image key; a pinned component image
-  # marks its repository and every target that runs it.
+  # An external override on a hunt, an extra pool or a collector is externally managed and has no
+  # image key; a pinned component image marks its repository and every target that runs it.
   assert {
     condition = (
-      output.application_targets.lambda_functions["hunt-default"].image_key == null &&
-      output.application_targets.lambda_functions["hunt-default"].externally_managed &&
+      alltrue([
+        for k in ["hunt-default", "enrichers", "collector-archive"] :
+        output.application_targets.lambda_functions[k].image_key == null &&
+        output.application_targets.lambda_functions[k].externally_managed
+      ]) &&
+      output.application_targets.lambda_functions["remediators"].image_key == "lookups" &&
+      !output.application_targets.lambda_functions["remediators"].externally_managed &&
       output.application_targets.lambda_functions["collector-email"].image_key == "site-collectors" &&
       !output.application_targets.lambda_functions["collector-email"].externally_managed &&
       output.application_targets.images["sandbox"].externally_managed &&

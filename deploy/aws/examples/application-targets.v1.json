@@ -58,6 +58,19 @@
         "type": "sqs"
       }
     },
+    "collector-archive": {
+      "architecture": "arm64",
+      "externally_managed": true,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-collector-archive",
+      "function_name": "ace-rs-example-collector-archive",
+      "image_id_environment_variable": null,
+      "image_key": null,
+      "kind": "collector",
+      "trigger": {
+        "enabled": true,
+        "type": "schedule"
+      }
+    },
     "collector-email": {
       "architecture": "arm64",
       "externally_managed": false,
@@ -92,6 +105,19 @@
       "image_id_environment_variable": null,
       "image_key": "parsers",
       "kind": "pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "enrichers": {
+      "architecture": "arm64",
+      "externally_managed": true,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-enrichers",
+      "function_name": "ace-rs-example-enrichers",
+      "image_id_environment_variable": null,
+      "image_key": null,
+      "kind": "extra_pool",
       "trigger": {
         "enabled": true,
         "type": "sqs"
