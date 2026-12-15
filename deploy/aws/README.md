@@ -139,6 +139,49 @@ for q in parsers yara sandbox lookups scanners actions commands; do
 done
 ```
 
+## Release targets (`application_targets`)
+
+The `application_targets` output says which ECS containers and Lambda functions run which image, so
+that a release tool can update them without rebuilding the list from resource names. It is built
+from the same locals as the resources, and each field is listed by hand: it carries no environment,
+secret, tag or external image URI. `examples/application-targets.v1.json` is a synthetic copy for
+writing and testing a release tool offline; `tests/module.tftest.hcl` checks it against the module.
+
+Version 1:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | `1`. A field removed or changed in meaning raises it; a field added does not. |
+| `account_id`, `region`, `name_prefix` | Where the module deployed. |
+| `ecs_cluster_arn`, `config_bucket` | The ECS cluster and the config bucket's name. |
+| `images.<image key>` | Each module ECR repository: `repository_url`, and `externally_managed`, true when `image_uris` pins that image. |
+| `ecs_services.core`, `ecs_services.web` | `service_name`, `task_family`, `container_name`, `image_key` and `externally_managed`. |
+| `lambda_functions.<key>` | Keyed as `lambda_function_arns` is: `function_name`, `function_arn`, `kind` (`pool`, `extra_pool`, `scheduler`, `collector` or `hunt`), `architecture`, `image_key`, `externally_managed`, `image_id_environment_variable` and `trigger`. |
+| `lambda_functions.<key>.image_key` | The `images` key whose image the function runs. Functions with the same key share an image (`yara` and `commands` run `parsers`). `null` when the function has an `image_uri` of its own. |
+| `lambda_functions.<key>.externally_managed` | True when the function has its own `image_uri` or runs an image `image_uris` pins. A release tool leaves it alone. To bring a collector or hunt into releases, give it an `image_key` (a repository from `extra_ecr_repositories`, say) instead of an `image_uri`. |
+| `lambda_functions.<key>.image_id_environment_variable` | The variable a release sets to the new image URI with the image, or `null`. The scanner keys its cache on `ACE_RS_SCANNER_IMAGE_ID`. |
+| `lambda_functions.<key>.trigger` | `type` (`sqs` or `schedule`) and `enabled`, the state the module gives the trigger (`enabled = false` on a collector or hunt disables it). |
+
+### Publishing it to a release tool
+
+A release tool that cannot read Terraform state reads a copy that the infrastructure run publishes
+after each apply, for example to the config bucket:
+
+```sh
+terraform output -json application_targets \
+  | aws s3 cp - s3://<config-bucket>/release/application-targets.json --region <region>
+```
+
+or from the site's root module, with
+`content = jsonencode(module.ace_rs.application_targets)` in an `aws_s3_object` or
+`aws_ssm_parameter`. The copy lists targets only. It holds no credentials, no environment and no
+release (which images to deploy); the release tool brings that. Before changing anything, the tool
+checks that its credentials are in `account_id` and `region` and that each function and service it
+will update exists with the name the copy gives. It skips externally managed targets.
+
+The next `terraform apply` puts back the images `image_tag` and `image_uris` name, so a site that
+releases outside Terraform moves `image_tag` to each release as well.
+
 ## Example site instantiation
 
 ```hcl

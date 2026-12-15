@@ -40,6 +40,38 @@ mock_provider "aws" {
       json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}"
     }
   }
+
+  # Well-formed ARNs for the apply run, whose resources pass one another's ARNs to the provider's
+  # validation. Plan runs leave these attributes unknown.
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:role/mock"
+    }
+  }
+
+  mock_resource "aws_lambda_function" {
+    defaults = {
+      arn = "arn:aws:lambda:us-east-2:123456789012:function:mock"
+    }
+  }
+
+  mock_resource "aws_cloudwatch_event_rule" {
+    defaults = {
+      arn = "arn:aws:events:us-east-2:123456789012:rule/mock"
+    }
+  }
+
+  mock_resource "aws_lb" {
+    defaults = {
+      arn = "arn:aws:elasticloadbalancing:us-east-2:123456789012:loadbalancer/app/mock/0000000000000000"
+    }
+  }
+
+  mock_resource "aws_lb_target_group" {
+    defaults = {
+      arn = "arn:aws:elasticloadbalancing:us-east-2:123456789012:targetgroup/mock/0000000000000000"
+    }
+  }
 }
 
 run "defaults_enforce_containment_and_0007_invariants" {
@@ -194,6 +226,57 @@ run "defaults_enforce_containment_and_0007_invariants" {
     )
     error_message = "Expected core stopTimeout=60 and web stopTimeout=30 in ECS container definitions"
   }
+
+  # application_targets lists exactly the module's ECR repositories, ECS services and Lambda
+  # functions, each with only the documented fields.
+  assert {
+    condition = (
+      toset(keys(output.application_targets.images)) == toset(keys(aws_ecr_repository.this)) &&
+      toset(keys(output.application_targets.lambda_functions)) == toset(concat(
+        keys(aws_lambda_function.pool),
+        keys(aws_lambda_function.extra_pool),
+        ["scheduler"],
+        [for k in keys(aws_lambda_function.collector) : "collector-${k}"],
+        [for k in keys(aws_lambda_function.hunt) : "hunt-${k}"],
+      )) &&
+      toset(keys(output.application_targets.ecs_services)) == toset(["core", "web"])
+    )
+    error_message = "application_targets must list exactly the module's repositories, services and functions"
+  }
+
+  assert {
+    condition = (
+      toset(keys(output.application_targets)) == toset(["schema_version", "account_id", "region", "name_prefix", "ecs_cluster_arn", "config_bucket", "images", "ecs_services", "lambda_functions"]) &&
+      output.application_targets.schema_version == 1 &&
+      alltrue([for i in values(output.application_targets.images) : toset(keys(i)) == toset(["repository_url", "externally_managed"])]) &&
+      alltrue([for s in values(output.application_targets.ecs_services) : toset(keys(s)) == toset(["service_name", "task_family", "container_name", "image_key", "externally_managed"])]) &&
+      alltrue([
+        for f in values(output.application_targets.lambda_functions) :
+        toset(keys(f)) == toset(["function_name", "function_arn", "kind", "architecture", "image_key", "externally_managed", "image_id_environment_variable", "trigger"]) &&
+        toset(keys(f.trigger)) == toset(["type", "enabled"])
+      ])
+    )
+    error_message = "application_targets must carry only the fields README.md documents"
+  }
+
+  # yara and commands share the parsers image and actions shares lookups'; only the scanner names
+  # its image ID variable; nothing is externally managed without an override.
+  assert {
+    condition = (
+      output.application_targets.lambda_functions["yara"].image_key == "parsers" &&
+      output.application_targets.lambda_functions["commands"].image_key == "parsers" &&
+      output.application_targets.lambda_functions["actions"].image_key == "lookups" &&
+      output.application_targets.lambda_functions["scheduler"].image_key == "ace" &&
+      output.application_targets.lambda_functions["scanners"].image_id_environment_variable == "ACE_RS_SCANNER_IMAGE_ID" &&
+      length([for k, f in output.application_targets.lambda_functions : k if f.image_id_environment_variable != null]) == 1 &&
+      !anytrue([for f in values(output.application_targets.lambda_functions) : f.externally_managed]) &&
+      !anytrue([for i in values(output.application_targets.images) : i.externally_managed]) &&
+      alltrue([for f in values(output.application_targets.lambda_functions) : f.architecture == "arm64" && f.trigger.enabled]) &&
+      output.application_targets.ecs_services["core"].container_name == "core" &&
+      output.application_targets.ecs_services["web"].task_family == "ace-rs-test-web"
+    )
+    error_message = "application_targets must map shared images, the scanner image ID and enabled triggers"
+  }
 }
 
 run "collectors_hunts_firehose_and_provisioned_aurora" {
@@ -298,5 +381,209 @@ run "collectors_hunts_firehose_and_provisioned_aurora" {
       data.aws_iam_policy_document.files_bucket_tls.statement[1].sid == "AllowFilesWriters"
     )
     error_message = "config_write_principal_arns and files_write_principal_arns must add Allow statements to the S3 bucket policies"
+  }
+
+  assert {
+    condition = (
+      toset(keys(output.application_targets.lambda_functions)) == toset(concat(
+        keys(aws_lambda_function.pool),
+        keys(aws_lambda_function.extra_pool),
+        ["scheduler"],
+        [for k in keys(aws_lambda_function.collector) : "collector-${k}"],
+        [for k in keys(aws_lambda_function.hunt) : "hunt-${k}"],
+      )) &&
+      length(output.application_targets.lambda_functions) == 12 &&
+      output.application_targets.lambda_functions["remediators"].kind == "extra_pool" &&
+      output.application_targets.lambda_functions["collector-email"].trigger == { type = "sqs", enabled = true } &&
+      output.application_targets.lambda_functions["collector-feed"].trigger == { type = "schedule", enabled = false } &&
+      output.application_targets.lambda_functions["hunt-default"].trigger == { type = "schedule", enabled = false }
+    )
+    error_message = "application_targets must list every optional pool, collector and hunt with its trigger state"
+  }
+}
+
+# Apply against the mock provider, so computed values (ARNs, repository URLs) are known, with the
+# inputs behind examples/application-targets.v1.json and a sentinel in every free-form input.
+run "application_targets_match_the_example_and_carry_no_configuration" {
+  command = apply
+
+  variables {
+    name_prefix            = "ace-rs-example"
+    image_tag              = "release-1"
+    extra_ecr_repositories = ["site-collectors"]
+    image_uris = {
+      sandbox = "123456789012.dkr.ecr.us-east-2.amazonaws.com/pinned-sandbox@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+    tags                = { sentinel = "SENTINEL-tag" }
+    core_extra_env      = { SENTINEL_CORE = "SENTINEL-core-env" }
+    web_extra_env       = { SENTINEL_WEB = "SENTINEL-web-env" }
+    scheduler_extra_env = { SENTINEL_SCHEDULER = "SENTINEL-scheduler-env" }
+
+    extra_pools = {
+      remediators = {
+        extra_env   = { SENTINEL_POOL = "SENTINEL-pool-env" }
+        secret_arns = ["arn:aws:secretsmanager:us-east-2:123456789012:secret:SENTINEL-pool-secret"]
+      }
+      enrichers = {
+        image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/site-enricher:SENTINEL-pool-image"
+      }
+    }
+
+    collectors = {
+      email = {
+        sqs_triggered = true
+        image_key     = "site-collectors"
+        env           = { SENTINEL_COLLECTOR = "SENTINEL-collector-env" }
+        secret_arns   = ["arn:aws:secretsmanager:us-east-2:123456789012:secret:SENTINEL-collector-secret"]
+      }
+      feed = {
+        enabled = false
+      }
+      archive = {
+        image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/site-archiver:SENTINEL-collector-image"
+      }
+    }
+
+    hunts = {
+      default = {
+        image_uri = "123456789012.dkr.ecr.us-east-2.amazonaws.com/site-hunter:SENTINEL-external-tag"
+        env       = { SENTINEL_HUNT = "SENTINEL-hunt-env" }
+      }
+    }
+  }
+
+  # Functions run the image their image key names: shared parser image, custom image key, external
+  # override, and a pinned component image.
+  assert {
+    condition = (
+      aws_lambda_function.pool["yara"].image_uri == "${aws_ecr_repository.this["parsers"].repository_url}:release-1" &&
+      aws_lambda_function.pool["commands"].image_uri == aws_lambda_function.pool["parsers"].image_uri &&
+      aws_lambda_function.collector["email"].image_uri == "${aws_ecr_repository.this["site-collectors"].repository_url}:release-1" &&
+      aws_lambda_function.collector["feed"].image_uri == "${aws_ecr_repository.this["ace"].repository_url}:release-1" &&
+      aws_lambda_function.hunt["default"].image_uri == var.hunts["default"].image_uri &&
+      aws_lambda_function.extra_pool["enrichers"].image_uri == var.extra_pools["enrichers"].image_uri &&
+      aws_lambda_function.extra_pool["remediators"].image_uri == "${aws_ecr_repository.this["lookups"].repository_url}:release-1" &&
+      aws_lambda_function.collector["archive"].image_uri == var.collectors["archive"].image_uri &&
+      aws_lambda_function.pool["sandbox"].image_uri == var.image_uris.sandbox &&
+      aws_lambda_function.pool["scanners"].environment[0].variables["ACE_RS_SCANNER_IMAGE_ID"] == aws_lambda_function.pool["scanners"].image_uri
+    )
+    error_message = "Each function must run the image its image key or override names"
+  }
+
+  # Every function the output gives an image key runs that repository's image, and every ARN and
+  # repository URL is the resource's own.
+  assert {
+    condition = alltrue(concat(
+      [
+        for k, f in output.application_targets.lambda_functions :
+        f.image_key == null || startswith(
+          one([for n, fn in merge(aws_lambda_function.pool, aws_lambda_function.extra_pool, { scheduler = aws_lambda_function.scheduler }, { for c, x in aws_lambda_function.collector : "collector-${c}" => x }, { for h, x in aws_lambda_function.hunt : "hunt-${h}" => x }) : fn.image_uri if n == k]),
+          "${output.application_targets.images[f.image_key].repository_url}:",
+        ) || f.externally_managed
+      ],
+      [for k, f in aws_lambda_function.pool : output.application_targets.lambda_functions[k].function_arn == f.arn],
+      [for k, f in aws_lambda_function.collector : output.application_targets.lambda_functions["collector-${k}"].function_arn == f.arn],
+      [for k, r in aws_ecr_repository.this : output.application_targets.images[k].repository_url == r.repository_url],
+      [output.application_targets.ecs_cluster_arn == aws_ecs_cluster.main.arn],
+    ))
+    error_message = "application_targets must name each function's own ARN and the repository of the image it runs"
+  }
+
+  # Everything but the values the mock provider invents (ARNs, repository URLs) matches the
+  # checked-in example, compared as JSON so that types do not matter.
+  assert {
+    condition = (
+      jsonencode({ for k, v in output.application_targets : k => v if !contains(["ecs_cluster_arn", "images", "lambda_functions"], k) }) ==
+      jsonencode({ for k, v in jsondecode(file("examples/application-targets.v1.json")) : k => v if !contains(["ecs_cluster_arn", "images", "lambda_functions"], k) }) &&
+      jsonencode({ for k, i in output.application_targets.images : k => i.externally_managed }) ==
+      jsonencode({ for k, i in jsondecode(file("examples/application-targets.v1.json")).images : k => i.externally_managed }) &&
+      jsonencode({ for k, f in output.application_targets.lambda_functions : k => { for field, v in f : field => v if field != "function_arn" } }) ==
+      jsonencode({ for k, f in jsondecode(file("examples/application-targets.v1.json")).lambda_functions : k => { for field, v in f : field => v if field != "function_arn" } })
+    )
+    error_message = "examples/application-targets.v1.json must match the output for its inputs"
+  }
+
+  # An external override on a hunt, an extra pool or a collector is externally managed and has no
+  # image key; a pinned component image marks its repository and every target that runs it.
+  assert {
+    condition = (
+      alltrue([
+        for k in ["hunt-default", "enrichers", "collector-archive"] :
+        output.application_targets.lambda_functions[k].image_key == null &&
+        output.application_targets.lambda_functions[k].externally_managed
+      ]) &&
+      output.application_targets.lambda_functions["remediators"].image_key == "lookups" &&
+      !output.application_targets.lambda_functions["remediators"].externally_managed &&
+      output.application_targets.lambda_functions["collector-email"].image_key == "site-collectors" &&
+      !output.application_targets.lambda_functions["collector-email"].externally_managed &&
+      output.application_targets.images["sandbox"].externally_managed &&
+      output.application_targets.lambda_functions["sandbox"].externally_managed &&
+      !output.application_targets.images["parsers"].externally_managed
+    )
+    error_message = "External overrides must be externally managed, and custom image keys mapped"
+  }
+
+  assert {
+    condition     = !strcontains(jsonencode(output.application_targets), "SENTINEL")
+    error_message = "application_targets must carry no environment, secret, tag or external image value"
+  }
+}
+
+# The other side of three application_targets branches: a site that sets the scanner's image ID
+# variable itself, a disabled SQS collector, and a pinned ace image that the ECS services run.
+run "application_targets_leave_site_overrides_to_terraform" {
+  command = plan
+
+  variables {
+    name_prefix = "ace-rs-test"
+    image_uris = {
+      ace = "123456789012.dkr.ecr.us-east-2.amazonaws.com/pinned-ace:1"
+    }
+
+    lambda_pools = {
+      parsers  = { memory_mb = 1769, timeout_seconds = 300, batch_size = 10, maximum_concurrency = 50 }
+      yara     = { memory_mb = 2048, timeout_seconds = 300, batch_size = 10, maximum_concurrency = 30 }
+      sandbox  = { memory_mb = 3008, timeout_seconds = 600, batch_size = 1, maximum_concurrency = 20 }
+      lookups  = { memory_mb = 1024, timeout_seconds = 120, batch_size = 10, maximum_concurrency = 40 }
+      actions  = { memory_mb = 1024, timeout_seconds = 120, batch_size = 1, maximum_concurrency = 10 }
+      commands = { memory_mb = 512, timeout_seconds = 120, batch_size = 1, maximum_concurrency = 5 }
+      scanners = {
+        memory_mb           = 3008
+        timeout_seconds     = 900
+        batch_size          = 1
+        maximum_concurrency = 10
+        extra_env           = { ACE_RS_SCANNER_IMAGE_ID = "site-scanner-id" }
+      }
+    }
+
+    collectors = {
+      queued = {
+        enabled       = false
+        sqs_triggered = true
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      output.application_targets.lambda_functions["scanners"].image_id_environment_variable == null &&
+      length([for k, f in output.application_targets.lambda_functions : k if f.image_id_environment_variable != null]) == 0
+    )
+    error_message = "A scanner whose extra_env sets ACE_RS_SCANNER_IMAGE_ID must name no image ID variable"
+  }
+
+  assert {
+    condition     = output.application_targets.lambda_functions["collector-queued"].trigger == { type = "sqs", enabled = false }
+    error_message = "A disabled SQS collector must report its trigger disabled"
+  }
+
+  assert {
+    condition = (
+      alltrue([for s in values(output.application_targets.ecs_services) : s.externally_managed]) &&
+      output.application_targets.images["ace"].externally_managed &&
+      output.application_targets.lambda_functions["scheduler"].externally_managed &&
+      !output.application_targets.lambda_functions["parsers"].externally_managed
+    )
+    error_message = "A pinned ace image must mark the ECS services and the functions that run it externally managed"
   }
 }

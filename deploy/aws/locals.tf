@@ -61,6 +61,21 @@ locals {
     },
   )
 
+  # Image of every Lambda function, keyed as lambda_function_arns is. image_key names the module ECR
+  # repository whose image a function runs, or is null when the site gave the function an image_uri of
+  # its own. The functions and the application_targets output both read this, so the output cannot
+  # name an image a function does not run.
+  lambda_images = merge(
+    { for k, spec in local.builtin_pool_specs : k => { image_key = spec.image_key, image_uri = null } },
+    { for k, v in var.extra_pools : k => { image_key = v.image_uri == null ? v.image_key : null, image_uri = v.image_uri } },
+    { scheduler = { image_key = "ace", image_uri = null } },
+    { for k, v in var.collectors : "collector-${k}" => { image_key = v.image_uri == null ? v.image_key : null, image_uri = v.image_uri } },
+    { for k, v in var.hunts : "hunt-${k}" => { image_key = v.image_uri == null ? v.image_key : null, image_uri = v.image_uri } },
+  )
+  lambda_image_uris = {
+    for k, v in local.lambda_images : k => v.image_key != null ? local.image_uris[v.image_key] : v.image_uri
+  }
+
   core_alb_port     = var.core_alb_certificate_arn != null ? 443 : 8080
   core_alb_protocol = var.core_alb_certificate_arn != null ? "https" : "http"
   core_api_url      = "${local.core_alb_protocol}://${aws_lb.core_internal.dns_name}:${local.core_alb_port}"

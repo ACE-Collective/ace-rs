@@ -40,7 +40,7 @@ locals {
         ACE_RS_CONCURRENCY = tostring(var.lambda_pools[k].batch_size)
       } : {},
       k == "scanners" ? {
-        ACE_RS_SCANNER_IMAGE_ID = local.image_uris[spec.image_key]
+        ACE_RS_SCANNER_IMAGE_ID = local.lambda_image_uris[k]
         ACE_RS_SCANNER_TMP_DIR  = "/tmp/ace-rs-scanner-tmp"
       } : {},
       spec.needs_token ? {
@@ -63,7 +63,7 @@ resource "aws_lambda_function" "pool" {
   function_name                  = "${var.name_prefix}-${each.key}"
   role                           = aws_iam_role.lambda_pool[each.key].arn
   package_type                   = "Image"
-  image_uri                      = local.image_uris[each.value.image_key]
+  image_uri                      = local.lambda_image_uris[each.key]
   architectures                  = ["arm64"]
   memory_size                    = var.lambda_pools[each.key].memory_mb
   timeout                        = var.lambda_pools[each.key].timeout_seconds
@@ -149,7 +149,7 @@ resource "aws_lambda_function" "scheduler" {
   function_name                  = "${var.name_prefix}-scheduler"
   role                           = aws_iam_role.lambda_scheduler.arn
   package_type                   = "Image"
-  image_uri                      = local.image_uris.ace
+  image_uri                      = local.lambda_image_uris["scheduler"]
   architectures                  = ["arm64"]
   memory_size                    = var.scheduler_memory_mb
   timeout                        = var.scheduler_timeout_seconds
@@ -221,7 +221,7 @@ resource "aws_lambda_function" "collector" {
   function_name                  = "${var.name_prefix}-collector-${each.key}"
   role                           = aws_iam_role.lambda_collector[each.key].arn
   package_type                   = "Image"
-  image_uri                      = coalesce(each.value.image_uri, local.image_uris.ace)
+  image_uri                      = local.lambda_image_uris["collector-${each.key}"]
   architectures                  = ["arm64"]
   memory_size                    = each.value.memory_mb
   timeout                        = each.value.timeout_seconds
@@ -331,7 +331,7 @@ resource "aws_lambda_function" "hunt" {
   function_name                  = "${var.name_prefix}-hunt-${each.key}"
   role                           = aws_iam_role.lambda_hunt[each.key].arn
   package_type                   = "Image"
-  image_uri                      = coalesce(each.value.image_uri, local.image_uris.ace)
+  image_uri                      = local.lambda_image_uris["hunt-${each.key}"]
   architectures                  = ["arm64"]
   memory_size                    = each.value.memory_mb
   timeout                        = each.value.timeout_seconds
@@ -426,7 +426,7 @@ resource "aws_lambda_function" "extra_pool" {
   function_name                  = "${var.name_prefix}-${each.key}"
   role                           = aws_iam_role.lambda_extra_pool[each.key].arn
   package_type                   = "Image"
-  image_uri                      = coalesce(each.value.image_uri, local.image_uris[each.value.image_key])
+  image_uri                      = local.lambda_image_uris[each.key]
   architectures                  = ["arm64"]
   memory_size                    = each.value.memory_mb
   timeout                        = each.value.timeout_seconds

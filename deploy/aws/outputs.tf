@@ -200,3 +200,105 @@ output "alarm_arns" {
   }
   description = "ARNs of all CloudWatch alarms created by this module."
 }
+
+# -----------------------------------------------------------------------------
+# Release targets
+# -----------------------------------------------------------------------------
+
+locals {
+  # Every Lambda function with its kind and expected trigger, keyed as lambda_function_arns is.
+  lambda_release_targets = merge(
+    {
+      for k, f in aws_lambda_function.pool : k => {
+        function = f
+        kind     = "pool"
+        # The mapping leaves enabled unset, which AWS takes as enabled.
+        trigger = { type = "sqs", enabled = true }
+      }
+    },
+    {
+      for k, f in aws_lambda_function.extra_pool : k => {
+        function = f
+        kind     = "extra_pool"
+        # The mapping leaves enabled unset, which AWS takes as enabled.
+        trigger = { type = "sqs", enabled = true }
+      }
+    },
+    {
+      scheduler = {
+        function = aws_lambda_function.scheduler
+        kind     = "scheduler"
+        # The scheduler's rule leaves state unset, which AWS takes as ENABLED.
+        trigger = { type = "schedule", enabled = true }
+      }
+    },
+    {
+      for k, f in aws_lambda_function.collector : "collector-${k}" => {
+        function = f
+        kind     = "collector"
+        trigger = (
+          contains(keys(local.sqs_collectors), k)
+          ? { type = "sqs", enabled = aws_lambda_event_source_mapping.collector_sqs[k].enabled }
+          : { type = "schedule", enabled = aws_cloudwatch_event_rule.collector[k].state == "ENABLED" }
+        )
+      }
+    },
+    {
+      for k, f in aws_lambda_function.hunt : "hunt-${k}" => {
+        function = f
+        kind     = "hunt"
+        trigger  = { type = "schedule", enabled = aws_cloudwatch_event_rule.hunt[k].state == "ENABLED" }
+      }
+    },
+  )
+
+  # An image a site pinned through image_uris is Terraform's to change, not a release tool's.
+  externally_managed_images = toset([for k in local.ecr_repositories : k if lookup(var.image_uris, k, null) != null])
+
+  # Each field is listed by hand so that no environment, secret or tag reaches the output.
+  application_targets = {
+    schema_version  = 1
+    account_id      = local.account_id
+    region          = local.region
+    name_prefix     = var.name_prefix
+    ecs_cluster_arn = aws_ecs_cluster.main.arn
+    config_bucket   = aws_s3_bucket.config.bucket
+    images = {
+      for k, r in aws_ecr_repository.this : k => {
+        repository_url     = r.repository_url
+        externally_managed = contains(local.externally_managed_images, k)
+      }
+    }
+    ecs_services = {
+      for k, s in { core   = aws_ecs_service.core, web = aws_ecs_service.web } : k => {
+        service_name       = s.name
+        task_family        = k == "core" ? aws_ecs_task_definition.core.family : aws_ecs_task_definition.web.family
+        container_name     = k == "core" ? local.core_container_definitions[0].name : local.web_container_definitions[0].name
+        image_key          = "ace"
+        externally_managed = contains(local.externally_managed_images, "ace")
+      }
+    }
+    lambda_functions = {
+      for k, t in local.lambda_release_targets : k => {
+        function_name      = t.function.function_name
+        function_arn       = t.function.arn
+        kind               = t.kind
+        architecture       = one(t.function.architectures)
+        image_key          = local.lambda_images[k].image_key
+        externally_managed = local.lambda_images[k].image_key == null ? true : contains(local.externally_managed_images, local.lambda_images[k].image_key)
+        # The scanner keys its cache on this variable, so a release sets it to the new image URI.
+        image_id_environment_variable = (
+          k == "scanners" && !contains(keys(var.lambda_pools["scanners"].extra_env), "ACE_RS_SCANNER_IMAGE_ID")
+          ? "ACE_RS_SCANNER_IMAGE_ID"
+          : null
+        )
+        trigger = t.trigger
+      }
+    }
+  }
+}
+
+output "application_targets" {
+  value       = local.application_targets
+  description = "Version 1 of the release targets: every ECS service and Lambda function a release updates, with the image key each runs. README.md, Release targets, documents the shape."
+}

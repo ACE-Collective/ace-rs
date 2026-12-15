@@ -1,0 +1,234 @@
+{
+  "account_id": "123456789012",
+  "config_bucket": "ace-rs-example-config-123456789012-us-east-2",
+  "ecs_cluster_arn": "arn:aws:ecs:us-east-2:123456789012:cluster/ace-rs-example-cluster",
+  "ecs_services": {
+    "core": {
+      "container_name": "core",
+      "externally_managed": false,
+      "image_key": "ace",
+      "service_name": "ace-rs-example-core",
+      "task_family": "ace-rs-example-core"
+    },
+    "web": {
+      "container_name": "web",
+      "externally_managed": false,
+      "image_key": "ace",
+      "service_name": "ace-rs-example-web",
+      "task_family": "ace-rs-example-web"
+    }
+  },
+  "images": {
+    "ace": {
+      "externally_managed": false,
+      "repository_url": "123456789012.dkr.ecr.us-east-2.amazonaws.com/ace-rs-example-ace"
+    },
+    "lookups": {
+      "externally_managed": false,
+      "repository_url": "123456789012.dkr.ecr.us-east-2.amazonaws.com/ace-rs-example-lookups"
+    },
+    "parsers": {
+      "externally_managed": false,
+      "repository_url": "123456789012.dkr.ecr.us-east-2.amazonaws.com/ace-rs-example-parsers"
+    },
+    "sandbox": {
+      "externally_managed": true,
+      "repository_url": "123456789012.dkr.ecr.us-east-2.amazonaws.com/ace-rs-example-sandbox"
+    },
+    "scanners": {
+      "externally_managed": false,
+      "repository_url": "123456789012.dkr.ecr.us-east-2.amazonaws.com/ace-rs-example-scanners"
+    },
+    "site-collectors": {
+      "externally_managed": false,
+      "repository_url": "123456789012.dkr.ecr.us-east-2.amazonaws.com/ace-rs-example-site-collectors"
+    }
+  },
+  "lambda_functions": {
+    "actions": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-actions",
+      "function_name": "ace-rs-example-actions",
+      "image_id_environment_variable": null,
+      "image_key": "lookups",
+      "kind": "pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "collector-archive": {
+      "architecture": "arm64",
+      "externally_managed": true,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-collector-archive",
+      "function_name": "ace-rs-example-collector-archive",
+      "image_id_environment_variable": null,
+      "image_key": null,
+      "kind": "collector",
+      "trigger": {
+        "enabled": true,
+        "type": "schedule"
+      }
+    },
+    "collector-email": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-collector-email",
+      "function_name": "ace-rs-example-collector-email",
+      "image_id_environment_variable": null,
+      "image_key": "site-collectors",
+      "kind": "collector",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "collector-feed": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-collector-feed",
+      "function_name": "ace-rs-example-collector-feed",
+      "image_id_environment_variable": null,
+      "image_key": "ace",
+      "kind": "collector",
+      "trigger": {
+        "enabled": false,
+        "type": "schedule"
+      }
+    },
+    "commands": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-commands",
+      "function_name": "ace-rs-example-commands",
+      "image_id_environment_variable": null,
+      "image_key": "parsers",
+      "kind": "pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "enrichers": {
+      "architecture": "arm64",
+      "externally_managed": true,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-enrichers",
+      "function_name": "ace-rs-example-enrichers",
+      "image_id_environment_variable": null,
+      "image_key": null,
+      "kind": "extra_pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "hunt-default": {
+      "architecture": "arm64",
+      "externally_managed": true,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-hunt-default",
+      "function_name": "ace-rs-example-hunt-default",
+      "image_id_environment_variable": null,
+      "image_key": null,
+      "kind": "hunt",
+      "trigger": {
+        "enabled": true,
+        "type": "schedule"
+      }
+    },
+    "lookups": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-lookups",
+      "function_name": "ace-rs-example-lookups",
+      "image_id_environment_variable": null,
+      "image_key": "lookups",
+      "kind": "pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "parsers": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-parsers",
+      "function_name": "ace-rs-example-parsers",
+      "image_id_environment_variable": null,
+      "image_key": "parsers",
+      "kind": "pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "remediators": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-remediators",
+      "function_name": "ace-rs-example-remediators",
+      "image_id_environment_variable": null,
+      "image_key": "lookups",
+      "kind": "extra_pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "sandbox": {
+      "architecture": "arm64",
+      "externally_managed": true,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-sandbox",
+      "function_name": "ace-rs-example-sandbox",
+      "image_id_environment_variable": null,
+      "image_key": "sandbox",
+      "kind": "pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "scanners": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-scanners",
+      "function_name": "ace-rs-example-scanners",
+      "image_id_environment_variable": "ACE_RS_SCANNER_IMAGE_ID",
+      "image_key": "scanners",
+      "kind": "pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    },
+    "scheduler": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-scheduler",
+      "function_name": "ace-rs-example-scheduler",
+      "image_id_environment_variable": null,
+      "image_key": "ace",
+      "kind": "scheduler",
+      "trigger": {
+        "enabled": true,
+        "type": "schedule"
+      }
+    },
+    "yara": {
+      "architecture": "arm64",
+      "externally_managed": false,
+      "function_arn": "arn:aws:lambda:us-east-2:123456789012:function:ace-rs-example-yara",
+      "function_name": "ace-rs-example-yara",
+      "image_id_environment_variable": null,
+      "image_key": "parsers",
+      "kind": "pool",
+      "trigger": {
+        "enabled": true,
+        "type": "sqs"
+      }
+    }
+  },
+  "name_prefix": "ace-rs-example",
+  "region": "us-east-2",
+  "schema_version": 1
+}
