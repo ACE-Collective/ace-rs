@@ -849,13 +849,10 @@ pub async fn reclaim_with(
         started: Instant,
     }
     let mut per_gen: BTreeMap<i64, GenAccum> = BTreeMap::new();
-    // Keyset cursor `(generation_id, last_deleted_domain)` so successive batches jump straight to
-    // the next live PK range instead of re-scanning recently deleted tuples before VACUUM runs.
-    let mut cursor: Option<(i64, String)> = None;
 
     for _ in 0..max_batches {
         let batch_started = Instant::now();
-        let step = match reclaim_one_batch(db, batch_size, cursor.as_ref()).await {
+        let step = match reclaim_one_batch(db, batch_size).await {
             Ok(Some(step)) => step,
             Ok(None) => break,
             Err((generation_id, err)) => {
@@ -872,11 +869,6 @@ pub async fn reclaim_with(
         };
         report.rows_deleted += step.rows_deleted;
         report.batches += 1;
-        cursor = if step.completed {
-            None
-        } else {
-            step.last_domain.map(|d| (step.generation_id, d))
-        };
         let entry = per_gen
             .entry(step.generation_id)
             .or_insert_with(|| GenAccum {
@@ -955,18 +947,16 @@ struct BatchStep {
     generation_id: i64,
     status: String,
     rows_deleted: u64,
-    last_domain: Option<String>,
     completed: bool,
 }
 
 async fn reclaim_one_batch(
     db: &Db,
     batch_size: i64,
-    cursor: Option<&(i64, String)>,
 ) -> Result<Option<BatchStep>, (Option<i64>, DbError)> {
     let mut tx = db.begin().await.map_err(|e| (None, e))?;
     let target = sqlx::query!(
-        "SELECT g.id, g.status
+        "SELECT g.id, g.status, g.cleanup_cursor
          FROM nrd.generations g
          WHERE g.status IN ('retired', 'abandoned')
            AND g.cleaned_at IS NULL
@@ -985,9 +975,7 @@ async fn reclaim_one_batch(
     };
 
     let generation_id = target.id;
-    let after_domain =
-        cursor.and_then(|(gen_id, domain)| (*gen_id == generation_id).then_some(domain.as_str()));
-    let (rows_deleted, last_domain) = match after_domain {
+    let (rows_deleted, last_domain) = match target.cleanup_cursor.as_deref() {
         Some(after) => {
             let row = sqlx::query!(
                 r#"WITH deleted AS (
@@ -1037,31 +1025,31 @@ async fn reclaim_one_batch(
         }
     };
 
+    // `cleanup_cursor` advances monotonically from NULL via `max(domain)` under `FOR UPDATE OF g`,
+    // and `touch_building_generation` forbids inserts once retired or abandoned, so a short batch
+    // proves zero live rows remain without rescanning unvacuumed dead B-tree entries.
     let completed = if rows_deleted < batch_size as u64 {
-        let remaining = sqlx::query_scalar!(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM nrd.generation_domains WHERE generation_id = $1
-               ) AS "exists!""#,
+        sqlx::query!(
+            "UPDATE nrd.generations
+             SET cleaned_at = now(), cleanup_cursor = NULL, updated_at = now()
+             WHERE id = $1",
             generation_id,
         )
-        .fetch_one(tx.conn())
+        .execute(tx.conn())
         .await
         .map_err(|e| (Some(generation_id), DbError::from(e)))?;
-        if !remaining {
-            sqlx::query!(
-                "UPDATE nrd.generations
-                 SET cleaned_at = now(), updated_at = now()
-                 WHERE id = $1",
-                generation_id,
-            )
-            .execute(tx.conn())
-            .await
-            .map_err(|e| (Some(generation_id), DbError::from(e)))?;
-            true
-        } else {
-            false
-        }
+        true
     } else {
+        sqlx::query!(
+            "UPDATE nrd.generations
+             SET cleanup_cursor = $2, updated_at = now()
+             WHERE id = $1",
+            generation_id,
+            last_domain,
+        )
+        .execute(tx.conn())
+        .await
+        .map_err(|e| (Some(generation_id), DbError::from(e)))?;
         false
     };
 
@@ -1070,7 +1058,6 @@ async fn reclaim_one_batch(
         generation_id,
         status: target.status,
         rows_deleted,
-        last_domain,
         completed,
     }))
 }

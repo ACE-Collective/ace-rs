@@ -940,3 +940,166 @@ async fn nrd_reclaim_bounded_restartable_protects_live_and_logs_failures() {
         ]
     );
 }
+
+/// Resumed reclamation passes persist and advance `nrd.generations.cleanup_cursor` across
+/// separate `reclaim_with` calls, finish both partial and exact-batch-multiple generations with
+/// zero leftover rows, clear `cleanup_cursor` on completion, and rely on `cleanup_cursor` without
+/// a redundant full-generation `SELECT EXISTS` scan.
+#[tokio::test]
+async fn nrd_reclaim_persists_cleanup_cursor_across_resumed_passes() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+
+    // Gen 1: 5 domains (non-multiple of batch_size = 2).
+    let mut g1 = Rebuild::begin(db).await.expect("begins g1");
+    let g1_id = g1.generation_id();
+    g1.add(&[
+        "a.example".to_owned(),
+        "b.example".to_owned(),
+        "c.example".to_owned(),
+        "d.example".to_owned(),
+        "e.example".to_owned(),
+    ])
+    .await
+    .expect("adds g1");
+    g1.commit("h1", vec![source("f1", "\"1\"", 5)])
+        .await
+        .expect("commits g1");
+
+    // Gen 2: 4 domains (exact multiple of batch_size = 2).
+    let mut g2 = Rebuild::begin(db).await.expect("begins g2");
+    let g2_id = g2.generation_id();
+    g2.add(&[
+        "m1.example".to_owned(),
+        "m2.example".to_owned(),
+        "m3.example".to_owned(),
+        "m4.example".to_owned(),
+    ])
+    .await
+    .expect("adds g2");
+    g2.commit("h2", vec![source("f2", "\"2\"", 4)])
+        .await
+        .expect("commits g2");
+
+    // Gen 3: active generation so g1 and g2 are both retired.
+    let mut g3 = Rebuild::begin(db).await.expect("begins g3");
+    let g3_id = g3.generation_id();
+    g3.add(&["live.example".to_owned()])
+        .await
+        .expect("adds g3");
+    g3.commit("h3", vec![source("f3", "\"3\"", 1)])
+        .await
+        .expect("commits g3");
+
+    let read_cursor = |gen_id: i64| async move {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT cleanup_cursor FROM nrd.generations WHERE id = $1",
+        )
+        .bind(gen_id)
+        .fetch_one(db.pool())
+        .await
+        .expect("reads cleanup_cursor")
+    };
+
+    // Resume g1 across 3 separate max_batches = 1 passes.
+    let p1 = nrd::reclaim_with(db, 2, 1, STALE_GENERATION_AGE)
+        .await
+        .expect("g1 pass 1");
+    assert_eq!(p1.rows_deleted, 2);
+    assert!(p1.more);
+    assert_eq!(read_cursor(g1_id).await.as_deref(), Some("b.example"));
+
+    let p2 = nrd::reclaim_with(db, 2, 1, STALE_GENERATION_AGE)
+        .await
+        .expect("g1 pass 2");
+    assert_eq!(p2.rows_deleted, 2);
+    assert!(p2.more);
+    assert_eq!(read_cursor(g1_id).await.as_deref(), Some("d.example"));
+
+    let p3 = nrd::reclaim_with(db, 2, 1, STALE_GENERATION_AGE)
+        .await
+        .expect("g1 pass 3");
+    assert_eq!(p3.rows_deleted, 1);
+    assert!(p3.more, "g2 is still pending");
+    assert_eq!(generation_row_count(db, g1_id).await, 0);
+    assert_eq!(
+        generation_status(db, g1_id).await,
+        ("retired".to_owned(), true)
+    );
+    assert_eq!(read_cursor(g1_id).await, None);
+
+    // Resume g2 (exact multiple of batch_size = 2) across 3 separate max_batches = 1 passes.
+    let p4 = nrd::reclaim_with(db, 2, 1, STALE_GENERATION_AGE)
+        .await
+        .expect("g2 pass 1");
+    assert_eq!(p4.rows_deleted, 2);
+    assert!(p4.more);
+    assert_eq!(read_cursor(g2_id).await.as_deref(), Some("m2.example"));
+
+    let p5 = nrd::reclaim_with(db, 2, 1, STALE_GENERATION_AGE)
+        .await
+        .expect("g2 pass 2");
+    assert_eq!(p5.rows_deleted, 2);
+    assert!(p5.more);
+    assert_eq!(read_cursor(g2_id).await.as_deref(), Some("m4.example"));
+
+    let p6 = nrd::reclaim_with(db, 2, 1, STALE_GENERATION_AGE)
+        .await
+        .expect("g2 pass 3");
+    assert_eq!(p6.rows_deleted, 0);
+    assert!(!p6.more);
+    assert_eq!(generation_row_count(db, g2_id).await, 0);
+    assert_eq!(
+        generation_status(db, g2_id).await,
+        ("retired".to_owned(), true)
+    );
+    assert_eq!(read_cursor(g2_id).await, None);
+
+    // Prove resumed passes seek strictly past `cleanup_cursor` and finish without a full-table
+    // `SELECT EXISTS`: abort a 3-row generation, delete 2 rows so cursor='b.example', then plant
+    // an out-of-band row 'a0.example' < 'b.example'. Pass 2 must delete only 'c.example' (1 < 2)
+    // and mark cleaned_at immediately rather than rescanning before the cursor.
+    let mut g4 = Rebuild::begin(db).await.expect("begins g4");
+    let g4_id = g4.generation_id();
+    g4.add(&[
+        "a.example".to_owned(),
+        "b.example".to_owned(),
+        "c.example".to_owned(),
+    ])
+    .await
+    .expect("adds g4");
+    g4.abort().await.expect("aborts g4");
+
+    let g4_p1 = nrd::reclaim_with(db, 2, 1, STALE_GENERATION_AGE)
+        .await
+        .expect("g4 pass 1");
+    assert_eq!(g4_p1.rows_deleted, 2);
+    assert_eq!(read_cursor(g4_id).await.as_deref(), Some("b.example"));
+
+    sqlx::query(
+        "INSERT INTO nrd.generation_domains (generation_id, domain, attempt_id)
+         VALUES ($1, 'a0.example', 0)",
+    )
+    .bind(g4_id)
+    .execute(db.pool())
+    .await
+    .expect("plants row before persisted cursor");
+
+    let g4_p2 = nrd::reclaim_with(db, 2, 1, STALE_GENERATION_AGE)
+        .await
+        .expect("g4 pass 2");
+    assert_eq!(
+        g4_p2.rows_deleted, 1,
+        "resumed pass must seek past cleanup_cursor without rescanning earlier keys"
+    );
+    assert_eq!(
+        generation_status(db, g4_id).await,
+        ("abandoned".to_owned(), true),
+        "short final batch must mark generation cleaned without redundant full-generation EXISTS"
+    );
+    assert_eq!(read_cursor(g4_id).await, None);
+    assert_eq!(
+        nrd::active_generation(db).await.expect("active intact"),
+        Some(g3_id)
+    );
+}

@@ -14,7 +14,8 @@ CREATE TABLE nrd.generations (
     published_at timestamptz,
     retired_at timestamptz,
     abandoned_at timestamptz,
-    cleaned_at timestamptz
+    cleaned_at timestamptz,
+    cleanup_cursor text
 );
 
 -- Lookup of generations eligible for reclamation (retired/abandoned not yet cleaned, or stale
