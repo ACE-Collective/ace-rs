@@ -363,3 +363,122 @@ async fn nrd_delete_uses_a_local_deadline() {
 
     short_db.close().await;
 }
+
+#[tokio::test]
+async fn nrd_delete_backend_termination_logs_rollback_failure_and_returns_delete_error() {
+    let test_db = TestDb::new().await;
+    let admin_db = test_db.db();
+
+    let initial_sources = vec![source("initial.txt", "\"v1\"", 2)];
+    let mut seed = Rebuild::begin(admin_db).await.expect("begins seed rebuild");
+    seed.add(&["old-a.example".to_owned(), "old-b.example".to_owned()])
+        .await
+        .expect("seeds domains");
+    seed.commit("hash-v1", initial_sources.clone())
+        .await
+        .expect("commits seed rebuild");
+
+    install_nrd_timeout_probes(admin_db).await;
+
+    let mut short_config = test_db.config().clone().max_connections(1);
+    short_config.statement_timeout = SHORT_TIMEOUT;
+    let short_db = Db::connect(&short_config)
+        .await
+        .expect("connects short-timeout pool");
+    assert_eq!(show_statement_timeout(&short_db).await, "150ms");
+
+    let mut holder = admin_db.begin().await.expect("begins delete holder");
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(DELETE_LOCK_KEY)
+        .execute(holder.conn())
+        .await
+        .expect("holds delete lock");
+
+    let terminator_db = admin_db.clone();
+    let terminate_task = tokio::spawn(async move {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let delete_pid: i32 = loop {
+            let pid: Option<i32> = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity
+                 WHERE datname = current_database()
+                   AND pid <> pg_backend_pid()
+                   AND wait_event_type = 'Lock'
+                   AND query LIKE '%DELETE FROM nrd.domains%'
+                 LIMIT 1",
+            )
+            .fetch_optional(terminator_db.pool())
+            .await
+            .expect("finds blocked delete backend");
+            if let Some(pid) = pid {
+                break pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for DELETE FROM nrd.domains backend to block on lock"
+            );
+            // poll pg_stat_activity until the delete backend blocks on the advisory lock
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+
+        let terminated: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(delete_pid)
+            .fetch_one(terminator_db.pool())
+            .await
+            .expect("terminates delete backend");
+        terminated
+    });
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let begin_err = tokio::time::timeout(Duration::from_secs(30), Rebuild::begin(&short_db))
+        .await
+        .expect("terminated begin completes within hang guard")
+        .map(|_| ())
+        .expect_err("terminated DELETE FROM nrd.domains must return an error");
+    let logged = logs.text();
+    drop(logs);
+
+    let terminated = tokio::time::timeout(Duration::from_secs(30), terminate_task)
+        .await
+        .expect("terminate helper completes within hang guard")
+        .expect("terminate helper does not panic");
+    assert!(
+        terminated,
+        "pg_terminate_backend must signal the blocked delete"
+    );
+
+    holder.rollback().await.expect("releases delete lock");
+
+    assert_eq!(
+        sqlstate(&begin_err).as_deref(),
+        Some("57P01"),
+        "expected admin_shutdown (57P01) from terminated delete, got {begin_err:?}"
+    );
+    assert!(
+        logged.lines().any(|line| {
+            line.contains("WARN")
+                && line.contains("rolling back failed NRD rebuild transaction failed")
+        }),
+        "expected rollback-failure warning log, got:\n{logged}"
+    );
+
+    assert_eq!(
+        show_statement_timeout(&short_db).await,
+        "150ms",
+        "reconnected 1-connection pool must keep its 150ms timeout"
+    );
+    assert_eq!(
+        nrd::domains(&short_db)
+            .await
+            .expect("reads domains through reconnected pool"),
+        vec!["old-a.example", "old-b.example"]
+    );
+    let state = nrd::state(&short_db)
+        .await
+        .expect("reads state through reconnected pool")
+        .expect("state present");
+    assert_eq!(state.row_count, 2);
+    assert_eq!(state.config_hash, "hash-v1");
+    assert_eq!(state.sources, initial_sources);
+
+    short_db.close().await;
+}
