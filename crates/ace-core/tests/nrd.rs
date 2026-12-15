@@ -1098,9 +1098,7 @@ async fn nrd_reclaim_persists_cleanup_cursor_across_resumed_passes() {
     // Gen 3: active generation so g1 and g2 are both retired.
     let mut g3 = Rebuild::begin(db).await.expect("begins g3");
     let g3_id = g3.generation_id();
-    g3.add(&["live.example".to_owned()])
-        .await
-        .expect("adds g3");
+    g3.add(&["live.example".to_owned()]).await.expect("adds g3");
     g3.commit("h3", vec![source("f3", "\"3\"", 1)])
         .await
         .expect("commits g3");
@@ -1231,9 +1229,7 @@ async fn nrd_abandon_multi_batch_discards_all_attempt_rows_and_preserves_prior_f
     let gen_id = rebuild.generation_id();
 
     // Feed 1 succeeds with 500 distinct domains.
-    let feed1: Vec<String> = (0..500)
-        .map(|i| format!("feed1-{i:05}.example"))
-        .collect();
+    let feed1: Vec<String> = (0..500).map(|i| format!("feed1-{i:05}.example")).collect();
     rebuild.attempt().await.expect("starts feed 1");
     rebuild.add(&feed1).await.expect("adds feed 1");
     rebuild.keep().await.expect("keeps feed 1");
@@ -1241,9 +1237,7 @@ async fn nrd_abandon_multi_batch_discards_all_attempt_rows_and_preserves_prior_f
     // Feed 2 inserts 100 overlapping domains plus 45,000 new domains (> CLEANUP_BATCH = 25,000,
     // leaving ~20,000 rows across > 128 heap pages so abandon runs multiple Tid Range Scan slices),
     // then fails mid-stream and calls abandon().
-    let mut feed2: Vec<String> = (0..100)
-        .map(|i| format!("feed1-{i:05}.example"))
-        .collect();
+    let mut feed2: Vec<String> = (0..100).map(|i| format!("feed1-{i:05}.example")).collect();
     feed2.extend((0..45_000).map(|i| format!("failed-stream-domain-{i:06}.example")));
     rebuild.attempt().await.expect("starts feed 2");
     rebuild.add(&feed2).await.expect("adds feed 2");
@@ -1267,7 +1261,10 @@ async fn nrd_abandon_multi_batch_discards_all_attempt_rows_and_preserves_prior_f
     // Committing verifies validate_generation_count matches kept inserts (500 == 500) and readers
     // see only Feed 1's domains.
     let state = rebuild
-        .commit("hash-multi-abandon", vec![source("feed1.txt", "\"v1\"", 500)])
+        .commit(
+            "hash-multi-abandon",
+            vec![source("feed1.txt", "\"v1\"", 500)],
+        )
         .await
         .expect("commits cleanly after multi-batch abandon");
     assert_eq!(state.row_count, 500);

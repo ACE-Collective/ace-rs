@@ -3019,7 +3019,10 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
         .expect("begins timed-out gen");
     let timed_out_gen = timed_out.generation_id();
     timed_out
-        .add(&["timed-out-1.example".to_owned(), "timed-out-2.example".to_owned()])
+        .add(&[
+            "timed-out-1.example".to_owned(),
+            "timed-out-2.example".to_owned(),
+        ])
         .await
         .expect("adds timed-out rows");
     drop(timed_out);
@@ -3092,13 +3095,12 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
         uncleaned_non_live, 0,
         "timed-out and ingest-failed generations must both be reclaimed"
     );
-    let non_live_rows: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1",
-    )
-    .bind(live_gen)
-    .fetch_one(fixture.db().pool())
-    .await
-    .expect("counts non-live rows");
+    let non_live_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1")
+            .bind(live_gen)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("counts non-live rows");
     assert_eq!(non_live_rows, 0);
 
     // 2. Drop ingest trigger and fail `rebuild.commit` with a DB error on `UPDATE nrd.state`.
@@ -3151,13 +3153,12 @@ async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failu
         uncleaned_after_commit_err, 0,
         "commit-failed generation must be marked abandoned and reclaimed immediately"
     );
-    let non_live_rows_after_commit: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1",
-    )
-    .bind(live_gen)
-    .fetch_one(fixture.db().pool())
-    .await
-    .expect("counts non-live rows after commit error");
+    let non_live_rows_after_commit: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1")
+            .bind(live_gen)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("counts non-live rows after commit error");
     assert_eq!(non_live_rows_after_commit, 0);
     assert_eq!(
         ace_core::nrd::active_generation(fixture.db())
