@@ -27,6 +27,11 @@ def git(cwd: str, *args: str) -> str:
     return res.stdout.strip()
 
 
+def load(path: str) -> dict:
+    with open(path, encoding="utf-8") as fp:
+        return __import__("json").load(fp)
+
+
 def write(root: str, rel: str, text: str) -> None:
     path = os.path.join(root, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -140,7 +145,10 @@ class BuildLockScriptTests(unittest.TestCase):
     def _run_inner(self, script: str) -> str:
         """The script's container steps, run by a local sh in place of the dev container."""
         inner = script.split("<<'ACE_CHECKS_EOF'\n", 1)[1].split("ACE_CHECKS_EOF\n", 1)[0]
-        result = subprocess.run(["sh", "-s"], input=inner + "echo '== done'\n", capture_output=True, text=True)
+        # the build lock is the dev container's; a host with flock would otherwise try /workspace/target
+        env = {**os.environ, "ACE_RS_BUILD_SLOT_LOCKED": "1"}
+        result = subprocess.run(["sh", "-s"], input=inner + "echo '== done'\n", capture_output=True, text=True, env=env)
+        self.assertEqual(result.stderr, "", result.stderr)
         return result.stdout
 
     def test_site_checks_pass_when_every_check_is_skipped(self) -> None:
@@ -537,6 +545,52 @@ class DeltaScopeAndCacheTests(unittest.TestCase):
         p_json2 = __import__("json").loads(p_res2.stdout)
         self.assertFalse(p_json2["checks_reused"])
         self.assertFalse(os.path.exists(os.path.join(p_json2["bundle"], "checks.txt")))
+
+
+    def test_a_repo_without_cargo_checks_deleted_files_and_the_whole_change_every_round(self) -> None:
+        repo = os.path.realpath(os.path.join(self.tmp.name, "tfrepo"))
+        state_dir = os.path.join(self.tmp.name, "tfstate")
+        fake_exec = os.path.join(self.tmp.name, "tf-fake-exec")
+        os.makedirs(repo)
+        git(repo, "init", "-b", "main")
+        write(repo, ".factory/config.toml",
+              '[[check]]\nname = "v"\ncommand = "v {changed} -- {deleted}"\npaths = ["*.tf"]\n')
+        for name in ("a.tf", "b.tf", "gone.tf"):
+            write(repo, name, f"# {name}\n")
+        write(repo, "old.tf", "# a file long enough that git sees its move as a rename\n" * 5)
+        git(repo, "add", ".")
+        git(repo, "commit", "-m", "init")
+        git(repo, "checkout", "-b", "feat")
+        write(repo, "a.tf", "# a.tf changed\n")
+        git(repo, "rm", "-q", "gone.tf")
+        git(repo, "mv", "old.tf", "new.tf")
+        git(repo, "commit", "-m", "change a, delete gone, rename old")
+        with open(fake_exec, "w", encoding="utf-8") as fp:
+            fp.write("#!/bin/sh\nif [ \"$1\" = \"true\" ]; then exit 0; fi\necho 'exit[v]=0'\n")
+        os.chmod(fake_exec, 0o755)
+        prepare_py = os.path.join(HERE, "prepare.py")
+
+        def round_checks() -> str:
+            res = subprocess.run(
+                [sys.executable, prepare_py, "--repo", repo, "--base", "main",
+                 "--exec", fake_exec, "--state-dir", state_dir],
+                capture_output=True, text=True, check=True,
+            )
+            bundle = __import__("json").loads(res.stdout)["bundle"]
+            with open(os.path.join(bundle, "checks.sh"), encoding="utf-8") as fp:
+                script = fp.read()
+            # the round passes and finishes, so the next one is a delta round
+            self.write_checks(bundle, ok=True)
+            write(bundle, "summary.json", "{}\n")
+            return script, load(os.path.join(bundle, "target.json"))
+
+        script, _ = round_checks()
+        self.assertIn("step v sh -c 'v a.tf new.tf -- gone.tf old.tf'", script)
+        write(repo, "b.tf", "# b.tf changed in a fix round\n")
+        git(repo, "commit", "-qam", "fix round touches b only")
+        script, target = round_checks()
+        self.assertEqual(target.get("checks_scope_kind"), "delta")
+        self.assertIn("step v sh -c 'v a.tf b.tf new.tf -- gone.tf old.tf'", script)
 
 
 class CompactResumeAndRecordTests(unittest.TestCase):

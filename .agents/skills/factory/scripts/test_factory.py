@@ -50,6 +50,22 @@ class BaseCheckTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
+    def test_changed_files_splits_kept_and_removed_files_a_renames_old_path_among_the_removed(self) -> None:
+        write(self.work, "gone.tf", "# gone\n")
+        write(self.work, "old.tf", "# a file long enough that git sees its move as a rename\n" * 5)
+        git(self.work, "add", ".")
+        git(self.work, "commit", "-m", "more files")
+        git(self.work, "push", "origin", "main")
+        git(self.work, "checkout", "-b", "factory/98-test")
+        git(self.work, "rm", "-q", "gone.tf")
+        git(self.work, "mv", "old.tf", "new.tf")
+        write(self.work, "src/lib.rs", "fn a() {}\n")
+        write(self.work, "untracked.tf", "# not added yet\n")
+        git(self.work, "commit", "-qm", "delete, rename, change")
+        kept, deleted = factory.changed_files(self.work, "main")
+        self.assertEqual(kept, ["new.tf", "src/lib.rs", "untracked.tf"])
+        self.assertEqual(deleted, ["gone.tf", "old.tf"])
+
     def make_branch_and_advance_main(self, branch_files: dict[str, str], main_files: dict[str, str]) -> str:
         git(self.work, "checkout", "-b", "factory/99-test", "origin/main")
         for rel, text in branch_files.items():
