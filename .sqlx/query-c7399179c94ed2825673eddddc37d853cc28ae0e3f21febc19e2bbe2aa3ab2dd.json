@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT rt.description AS alert_title, rt.created_at AS root_created_at\n                         FROM analysis.results r\n                         JOIN analysis.roots rt ON rt.id = r.root_id\n                         WHERE r.root_id = $1 AND r.id = $2 AND rt.alerted_at IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "alert_title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "root_created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "analysis.roots",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "c7399179c94ed2825673eddddc37d853cc28ae0e3f21febc19e2bbe2aa3ab2dd"
+}

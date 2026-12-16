@@ -1427,9 +1427,9 @@ async fn opening_one_result_in_classic_or_workbench_reads_only_its_details() {
             .contains("result is no longer available")
     );
 
-    // Triage keeps the inspector tree next to the result (and its full-tree read touches every
-    // result row and TOASTed details, confirming the instrumentation above catches full reads).
-    let (tup_before, toast_before) = read_result_stats().await;
+    // Triage keeps the inspector tree next to the result without reading TOASTed details of
+    // unrelated results.
+    let (_tup_before, toast_before) = read_result_stats().await;
     let triage = stack
         .get(&format!("{result_path}?workspace=triage"))
         .header("cookie", cookie(&alice_session))
@@ -1438,11 +1438,11 @@ async fn opening_one_result_in_classic_or_workbench_reads_only_its_details() {
         .expect("triage response");
     assert_eq!(triage.status(), StatusCode::OK);
     let triage_html = triage.text().await.expect("triage html");
-    let (tup_after, toast_after) = read_result_stats().await;
-    assert_eq!(tup_after - tup_before, 202);
-    assert!(
-        toast_after - toast_before > 0,
-        "full-tree Triage read should read unrelated TOASTed details"
+    let (_tup_after, toast_after) = read_result_stats().await;
+    assert_eq!(
+        toast_after - toast_before,
+        0,
+        "Triage result page should not touch TOASTed details of unrelated results"
     );
     assert_eq!(
         attribute(&triage_html, "data-renderer").as_deref(),
@@ -1458,12 +1458,20 @@ async fn opening_one_result_in_classic_or_workbench_reads_only_its_details() {
     );
 
     // Compare visible additions (link targets, order, labels, tags, deduplication) between the
-    // scoped result page and the full-tree ResultPage::new on the same alert.
+    // scoped result page and the full-tree ResultPage::new on the same alert (and confirm the
+    // TOAST instrumentation above catches full-tree reads).
+    let (tree_tup_before, tree_toast_before) = read_result_stats().await;
     let tree = stack
         .service
         .alert_tree(&reader, root.id)
         .await
         .expect("reads full tree");
+    let (tree_tup_after, tree_toast_after) = read_result_stats().await;
+    assert_eq!(tree_tup_after - tree_tup_before, 202);
+    assert!(
+        tree_toast_after - tree_toast_before > 0,
+        "full-tree alert_tree read should read unrelated TOASTed details"
+    );
     let from_tree = ace_gui::alert::ResultPage::new(
         Layout::new(
             "n0nce",
@@ -2091,4 +2099,475 @@ fn the_lure_view_escapes_what_the_email_wrote() {
         !html.contains("other candidate"),
         "the primary is the only candidate"
     );
+}
+
+/// Issue #239: opening a result page in Triage (`?workspace=triage` without `?observable=`) renders
+/// the exact same inspector tree and HTML as `Service::alert_tree` (including files, `file_type`,
+/// failed tasks, detections, pivot links, `added_by`, and additions) without reading unrelated
+/// TOASTed `details`, `relationships`, or `alert_comments`, and enforces `alert:read` 403,
+/// non-alert root 404, and cross-alert result ID 404.
+#[tokio::test]
+async fn triage_result_page_matches_alert_tree_without_reading_unrelated_toast_details() {
+    let test_db = TestDb::new().await;
+    let single_db = ace_core::Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("single-connection db");
+    let overlay = ace_sdk::Overlay::from_yaml(
+        "gui:\n  workspaces:\n    default: classic\n    enabled: [classic, workbench, triage]\n    \
+         trials:\n      workbench: {stage: stable}\n      triage: {stage: stable}\n",
+    )
+    .expect("workspace overlay");
+    let workspaces = ace_gui::workspace::Workspace::configured(
+        &overlay.gui.workspaces,
+        ace_gui::workspace::REGISTERED,
+    );
+    let orchestrator = Orchestrator::new(Catalog::new(vec![]), Modes::ace3());
+    let service = workspaces.configure(Service::new(single_db.clone(), orchestrator));
+    let gui = Gui::with_limits(service.clone(), Transport::Plain, LiveLimits::default())
+        .with_workspace(workspaces);
+    let (url, task) = serve_gui(&gui).await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client");
+    let stack = Stack {
+        test_db,
+        service,
+        gui,
+        url,
+        http,
+        task,
+    };
+
+    let reader = user(&stack, "alice").await;
+    grant_alert_read(&stack, &reader).await;
+    let _nobody = user(&stack, "bob").await;
+    let alice_session = session_of(&stack, "alice").await;
+    let bob_session = session_of(&stack, "bob").await;
+
+    let pool = single_db.pool();
+    let make_root = |description: &str, alerted: bool| {
+        let single_db = single_db.clone();
+        let description = description.to_owned();
+        async move {
+            let root = ace_core::tree::NewRoot {
+                description,
+                ..ace_core::tree::NewRoot::new("correlation")
+            };
+            let mut tx = single_db.begin().await.expect("begins");
+            ace_core::tree::create_root(&mut tx, &root)
+                .await
+                .expect("creates root");
+            tx.commit().await.expect("commits");
+            if alerted {
+                sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+                    .bind(root.id)
+                    .execute(single_db.pool())
+                    .await
+                    .expect("marks alerted");
+            }
+            root.id
+        }
+    };
+
+    let alert_id = make_root("Triage <inspector> alert", true).await;
+    let other_alert_id = make_root("Other alert", true).await;
+    let unalerted_id = make_root("Unalerted root", false).await;
+
+    let file_hash = "d".repeat(64);
+    let mut tx = single_db.begin().await.expect("begins");
+    ace_core::type_step::store_facts(
+        &mut tx,
+        &file_hash,
+        &ace_results::types::file_type::TypeFacts {
+            description: "Zip archive data".to_owned(),
+            mime: "application/zip".to_owned(),
+            is_zip_file: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("stores file type");
+    tx.commit().await.expect("commits");
+
+    let root_created_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT created_at FROM analysis.roots WHERE id = $1")
+            .bind(alert_id)
+            .fetch_one(pool)
+            .await
+            .expect("root created_at");
+
+    let file_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables
+             (root_id, type, value, time, tags, display_type, display_value, created_at)
+         VALUES ($1, 'file', $2, now(), ARRAY['archive'], 'Payload', 'dropper', $3)
+         RETURNING id",
+    )
+    .bind(alert_id)
+    .bind(&file_hash)
+    .bind(root_created_at)
+    .fetch_one(pool)
+    .await
+    .expect("file obs");
+    sqlx::query(
+        "INSERT INTO analysis.files (root_id, observable_id, path, role, analyzed, depth)
+         VALUES ($1, $2, 'z_copy.zip', 'copy', false, 0),
+                ($1, $2, 'a_payload.zip', 'email_attachment', true, 1)",
+    )
+    .bind(alert_id)
+    .bind(file_obs)
+    .execute(pool)
+    .await
+    .expect("files");
+
+    let added_by = serde_json::json!({"kind": "user", "id": "u-1", "name": "Analyst Ada"});
+    let manual_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables
+             (root_id, type, value, tags, added_by, created_at)
+         VALUES ($1, 'fqdn', 'manual.example.com', ARRAY['c2'], $2, $3 + interval '5 seconds')
+         RETURNING id",
+    )
+    .bind(alert_id)
+    .bind(&added_by)
+    .bind(root_created_at)
+    .fetch_one(pool)
+    .await
+    .expect("manual obs");
+
+    let chosen_details = serde_json::json!({
+        "aliaslist": [],
+        "all_resolutions": ["192.0.2.99"],
+        "ip_address": "192.0.2.99",
+        "mx": [],
+        "resolution_count": 1,
+        "status": "ok",
+        "wildcard_dns": false
+    });
+    let pivot_links = serde_json::json!([
+        {"url": "https://pivot.example/dns", "text": "Pivot DNS"}
+    ]);
+    let chosen_result: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, tags,
+              details, cached_at, pivot_links)
+         VALUES ($1, $2, 'dns_analyzer', 'fqdn_analysis', 1, 'DNS lookup for manual',
+                 ARRAY['resolved'], $3, now() - interval '5 minutes', $4)
+         RETURNING id",
+    )
+    .bind(alert_id)
+    .bind(manual_obs)
+    .bind(&chosen_details)
+    .bind(&pivot_links)
+    .fetch_one(pool)
+    .await
+    .expect("chosen result");
+
+    // Failed task on file_obs (no result row), detection on manual_obs, root detection, addition,
+    // relationship, alert comment, and origin.
+    sqlx::query(
+        "INSERT INTO queue.tasks (root_id, observable_id, module, state, attempts, error)
+         VALUES ($1, $2, 'archive_unpacker', 'failed', 1, 'corrupt zip header')",
+    )
+    .bind(alert_id)
+    .bind(file_obs)
+    .execute(pool)
+    .await
+    .expect("failed task");
+    sqlx::query(
+        "INSERT INTO analysis.detections (root_id, observable_id, result_id, description)
+         VALUES ($1, $2, $3, 'known c2 domain'),
+                ($1, NULL, NULL, 'root-level rule')",
+    )
+    .bind(alert_id)
+    .bind(manual_obs)
+    .bind(chosen_result)
+    .execute(pool)
+    .await
+    .expect("detections");
+
+    let child_ip: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, display_type, tags, created_at)
+         VALUES ($1, 'ip', '192.0.2.99', 'Resolved IP', ARRAY['external'], $2 + interval '10 seconds')
+         RETURNING id",
+    )
+    .bind(alert_id)
+    .bind(root_created_at)
+    .fetch_one(pool)
+    .await
+    .expect("child ip");
+    sqlx::query(
+        "INSERT INTO analysis.result_additions (root_id, result_id, observable_id, ignored)
+         VALUES ($1, $2, $3, false)",
+    )
+    .bind(alert_id)
+    .bind(chosen_result)
+    .bind(child_ip)
+    .execute(pool)
+    .await
+    .expect("addition");
+    sqlx::query(
+        "INSERT INTO analysis.relationships (root_id, observable_id, kind, target_type, target_value)
+         VALUES ($1, $2, 'resolves_to', 'ip', '192.0.2.99')",
+    )
+    .bind(alert_id)
+    .bind(manual_obs)
+    .execute(pool)
+    .await
+    .expect("relationship");
+    sqlx::query(
+        "INSERT INTO analysis.alert_comments (root_id, author_id, created_by, comment)
+         VALUES ($1, NULL, '{\"kind\": \"internal\", \"id\": \"scheduler\"}'::jsonb, 'triage note')",
+    )
+    .bind(alert_id)
+    .execute(pool)
+    .await
+    .expect("comment");
+    sqlx::query(
+        "UPDATE analysis.roots
+         SET origin = '{\"alert_type\": \"mailbox\", \"details\": {\"x\": 1}}'::jsonb
+         WHERE id = $1",
+    )
+    .bind(alert_id)
+    .execute(pool)
+    .await
+    .expect("origin");
+
+    // 200 unrelated TOASTed incompressible JSONB results.
+    let mut varied = String::with_capacity(8192);
+    let mut state: u64 = 0x7f4a_7c15_9e37_79b9;
+    for _ in 0..512 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        use std::fmt::Write as _;
+        write!(varied, "{state:016x}").expect("writes hex");
+    }
+    let huge_details = serde_json::json!({ "blob": varied });
+    sqlx::query(
+        "WITH obs AS (
+             INSERT INTO analysis.observables (root_id, type, value, created_at)
+             SELECT $1, 'fqdn', 'toast-' || i || '.example', $2 + interval '20 seconds'
+             FROM generate_series(1, 200) AS i
+             RETURNING id
+         )
+         INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, details)
+         SELECT $1, obs.id, 'heavy_module', 'site_heavy', 1, 'Heavy unrelated', $3
+         FROM obs",
+    )
+    .bind(alert_id)
+    .bind(root_created_at)
+    .bind(&huge_details)
+    .execute(pool)
+    .await
+    .expect("unrelated results");
+
+    // Results in other_alert_id and unalerted_id for cross-alert and non-alert 404 checks.
+    let insert_other_result = |root_id: uuid::Uuid, value: &'static str| async move {
+        let obs: i64 = sqlx::query_scalar(
+            "INSERT INTO analysis.observables (root_id, type, value)
+             VALUES ($1, 'fqdn', $2) RETURNING id",
+        )
+        .bind(root_id)
+        .bind(value)
+        .fetch_one(pool)
+        .await
+        .expect("other obs");
+        sqlx::query_scalar::<_, i64>(
+            "INSERT INTO analysis.results
+                 (root_id, observable_id, module, analysis_type, schema_version, details)
+             VALUES ($1, $2, 'dns', 'fqdn_analysis', 1, '{}'::jsonb)
+             RETURNING id",
+        )
+        .bind(root_id)
+        .bind(obs)
+        .fetch_one(pool)
+        .await
+        .expect("other result")
+    };
+    let other_alert_result = insert_other_result(other_alert_id, "other.example").await;
+    let unalerted_result = insert_other_result(unalerted_id, "unalerted.example").await;
+
+    sqlx::query(
+        "ANALYZE analysis.results, analysis.observables, analysis.result_additions,
+                 analysis.files, analysis.relationships, analysis.alert_comments",
+    )
+    .execute(pool)
+    .await
+    .expect("analyzes");
+
+    // Compare inspection_tree and rendered HTML from alert_result_tree against alert_tree.
+    let result_path = format!("/alerts/{alert_id}/results/{chosen_result}");
+    let triage_layout = || {
+        let mut layout = Layout::new(
+            "n0nce",
+            Theme::Light,
+            Some("alice".to_owned()),
+            &result_path,
+        );
+        layout.renderer = Some(
+            ace_gui::workspace::REGISTERED
+                .iter()
+                .find(|w| w.id == "triage")
+                .expect("triage workspace")
+                .investigation()
+                .0,
+        );
+        layout
+    };
+    let full_tree = stack
+        .service
+        .alert_tree(&reader, alert_id)
+        .await
+        .expect("reads full tree");
+    let scoped_tree = stack
+        .service
+        .alert_result_tree(&reader, alert_id, chosen_result)
+        .await
+        .expect("reads scoped result tree");
+    let from_full = ace_gui::alert::ResultPage::new(
+        triage_layout(),
+        &full_tree,
+        chosen_result,
+        &Views::builtin(),
+    )
+    .expect("full ResultPage");
+    let from_scoped = ace_gui::alert::ResultPage::from_result_tree(
+        triage_layout(),
+        &scoped_tree,
+        chosen_result,
+        &Views::builtin(),
+    )
+    .expect("scoped ResultPage");
+    assert_eq!(from_scoped.inspector_tree, from_full.inspector_tree);
+    assert_eq!(
+        from_scoped.render().expect("renders scoped"),
+        from_full.render().expect("renders full")
+    );
+
+    // Measure Postgres stats for the live HTTP Triage request.
+    let read_stats = || {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.expect("acquires");
+            sqlx::query("SELECT pg_stat_force_next_flush()")
+                .execute(&mut *conn)
+                .await
+                .expect("flushes");
+            sqlx::query("SELECT pg_stat_clear_snapshot()")
+                .execute(&mut *conn)
+                .await
+                .expect("clears");
+            let toast: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(toast_blks_read, 0) + COALESCE(toast_blks_hit, 0)
+                 FROM pg_statio_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'results'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads toast");
+            let rel_scans: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'relationships'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads rel scans");
+            let comment_scans: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'alert_comments'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads comment scans");
+            (toast, rel_scans, comment_scans)
+        }
+    };
+
+    let (b0, r0, c0) = read_stats().await;
+    let triage = stack
+        .get(&format!("{result_path}?workspace=triage"))
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("triage response");
+    assert_eq!(triage.status(), StatusCode::OK);
+    let triage_html = triage.text().await.expect("triage html");
+    let (b1, r1, c1) = read_stats().await;
+    assert_eq!(
+        b1 - b0,
+        0,
+        "Triage result page should not touch TOASTed details of unrelated results"
+    );
+    assert_eq!(r1 - r0, 0, "Triage result page should skip relationships");
+    assert_eq!(c1 - c0, 0, "Triage result page should skip alert_comments");
+    assert_eq!(
+        attribute(&triage_html, "data-renderer").as_deref(),
+        Some("triage")
+    );
+    contains_all(
+        &triage_html,
+        &[
+            "id=\"alert-tree\"",
+            "Zip archive data",
+            "application/zip",
+            "email_attachment",
+            "dropper (a_payload.zip)",
+            "archive_unpacker",
+            "corrupt zip header",
+            "known c2 domain",
+            "https://pivot.example/dns",
+            "Pivot DNS",
+            "added by Analyst Ada",
+            "DNS lookup for manual",
+            "<tr><th>ip_address</th><td>192.0.2.99</td></tr>",
+            "Resolved IP (ip)",
+        ],
+    );
+
+    // Access control: actor without alert:read gets 403 Forbidden (on real alert and non-alert).
+    for path in [
+        format!("{result_path}?workspace=triage"),
+        format!("/alerts/{unalerted_id}/results/{unalerted_result}?workspace=triage"),
+    ] {
+        let denied = stack
+            .get(&path)
+            .header("cookie", cookie(&bob_session))
+            .send()
+            .await
+            .expect("denied response");
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // 404 Not Found (with Triage missing-result page) for non-alert root, cross-alert result ID,
+    // and nonexistent result ID.
+    for (label, path) in [
+        (
+            "non-alert root",
+            format!("/alerts/{unalerted_id}/results/{unalerted_result}?workspace=triage"),
+        ),
+        (
+            "cross-alert result",
+            format!("/alerts/{alert_id}/results/{other_alert_result}?workspace=triage"),
+        ),
+        (
+            "missing result",
+            format!("/alerts/{alert_id}/results/999999?workspace=triage"),
+        ),
+    ] {
+        let missing = stack
+            .get(&path)
+            .header("cookie", cookie(&alice_session))
+            .send()
+            .await
+            .expect("missing response");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{label}");
+        let body = missing.text().await.expect("missing html");
+        assert!(
+            body.contains("result is no longer available"),
+            "{label}: expected missing-result body"
+        );
+    }
 }

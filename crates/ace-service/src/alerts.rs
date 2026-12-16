@@ -1372,7 +1372,9 @@ impl Service {
                     if alert != Some(true) {
                         return Err(no_alert(id));
                     }
-                    let (observables, more) = observables_in(tx, id, after, limit, failed).await?;
+                    let (observables, more) =
+                        observables_in(tx, id, after, limit, ObservableLoad::full(failed), None)
+                            .await?;
                     let next = if more {
                         observables.last().map(|observable| observable.id)
                     } else {
@@ -1610,15 +1612,45 @@ pub(crate) async fn alert_in(
     })
 }
 
+/// Which result `details` payloads `observables_in` fetches from `analysis.results`.
+#[derive(Clone, Copy)]
+pub(crate) enum ResultDetails {
+    /// Load every result's `details` JSONB.
+    All,
+    /// Load `details` JSONB only for this result ID; all other results return `{}`.
+    Only(i64),
+}
+
+/// Which optional columns and child tables `observables_in` loads.
+#[derive(Clone, Copy)]
+pub(crate) struct ObservableLoad {
+    pub failed: bool,
+    pub relationships: bool,
+    pub details: ResultDetails,
+}
+
+impl ObservableLoad {
+    pub(crate) fn full(failed: bool) -> Self {
+        Self {
+            failed,
+            relationships: true,
+            details: ResultDetails::All,
+        }
+    }
+}
+
 /// Up to `limit` of an alert's observables after `after`, in the order they were added, each with its
-/// files, relationships, results and detections, and whether there are more. With `failed`, each
-/// also has the modules whose tasks on it failed without a result, read from the task queue.
+/// files, optional relationships, results and detections, and whether there are more. With
+/// `load.failed`, each also has its file types and the modules whose tasks on it failed without a
+/// result, read from the task queue. When `top` is `Some((root_created_at, out))`, fills `out` with
+/// the IDs of loaded observables added at submission time or manually by an analyst.
 pub(crate) async fn observables_in(
     tx: &mut ace_core::db::Tx<'_>,
     id: Uuid,
     after: Option<i64>,
     limit: i64,
-    failed: bool,
+    load: ObservableLoad,
+    mut top: Option<(DateTime<Utc>, &mut Vec<i64>)>,
 ) -> Result<(Vec<AlertObservable>, bool), ServiceError> {
     let mut rows = sqlx::query!(
         r#"SELECT id, type, value, time, tags, directives, exclude_modules,
@@ -1636,34 +1668,40 @@ pub(crate) async fn observables_in(
     let more = rows.len() > usize::try_from(limit).unwrap_or(usize::MAX);
     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
-    let mut observables: Vec<AlertObservable> = rows
-        .into_iter()
-        .map(|row| {
-            let added_by = RecordedActor::from_row(row.added_by)?;
-            let added_at = added_by.as_ref().map(|_| row.created_at);
-            Ok(AlertObservable {
-                id: row.id,
-                kind: row.r#type,
-                value: row.value,
-                time: row.time,
-                tags: row.tags,
-                directives: row.directives,
-                exclude_modules: row.exclude_modules,
-                redirection: row.redirection_type.zip(row.redirection_value),
-                display_type: row.display_type,
-                display_value: row.display_value,
-                ignored: row.ignored,
-                files: Vec::new(),
-                file_type: None,
-                relationships: Vec::new(),
-                results: Vec::new(),
-                failed: failed.then(Vec::new),
-                added_by,
-                added_at,
-                detections: Vec::new(),
-            })
-        })
-        .collect::<Result<Vec<_>, ServiceError>>()?;
+    let mut observables: Vec<AlertObservable> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let added_by = RecordedActor::from_row(row.added_by)?;
+        if let Some((root_created_at, out)) = top.as_mut()
+            && (row.created_at == *root_created_at || added_by.is_some())
+        {
+            out.push(row.id);
+        }
+        let added_at = added_by.as_ref().map(|_| row.created_at);
+        observables.push(AlertObservable {
+            id: row.id,
+            kind: row.r#type,
+            value: row.value,
+            time: row.time,
+            tags: row.tags,
+            directives: row.directives,
+            exclude_modules: row.exclude_modules,
+            redirection: row.redirection_type.zip(row.redirection_value),
+            display_type: row.display_type,
+            display_value: row.display_value,
+            ignored: row.ignored,
+            files: Vec::new(),
+            file_type: None,
+            relationships: Vec::new(),
+            results: Vec::new(),
+            failed: load.failed.then(Vec::new),
+            added_by,
+            added_at,
+            detections: Vec::new(),
+        });
+    }
+    if ids.is_empty() {
+        return Ok((observables, more));
+    }
     let at = |observable: i64| ids.binary_search(&observable).ok();
 
     for row in sqlx::query!(
@@ -1686,68 +1724,108 @@ pub(crate) async fn observables_in(
     }
     // the files' types, kept in `store`, which the AI API's role, the read without `failed`, holds
     // nothing in (migration 0064)
-    if failed {
+    if load.failed {
         let files: Vec<String> = observables
             .iter()
             .filter(|o| o.kind == "file")
             .map(|o| o.value.clone())
             .collect();
-        let mut types = ace_core::type_step::facts_of(tx.conn(), &files).await?;
-        for observable in observables.iter_mut().filter(|o| o.kind == "file") {
-            observable.file_type = types.remove(&observable.value);
+        if !files.is_empty() {
+            let mut types = ace_core::type_step::facts_of(tx.conn(), &files).await?;
+            for observable in observables.iter_mut().filter(|o| o.kind == "file") {
+                observable.file_type = types.remove(&observable.value);
+            }
         }
     }
-    for row in sqlx::query!(
-        "SELECT observable_id, kind, target_type, target_value
-         FROM analysis.relationships
-         WHERE root_id = $1 AND observable_id = ANY($2)
-         ORDER BY observable_id, kind, target_type, target_value",
-        id,
-        &ids,
-    )
-    .fetch_all(tx.conn())
-    .await?
-    {
-        if let Some(i) = at(row.observable_id) {
-            observables[i].relationships.push(Relationship {
-                kind: row.kind,
-                target_type: row.target_type,
-                target_value: row.target_value,
-            });
+    if load.relationships {
+        for row in sqlx::query!(
+            "SELECT observable_id, kind, target_type, target_value
+             FROM analysis.relationships
+             WHERE root_id = $1 AND observable_id = ANY($2)
+             ORDER BY observable_id, kind, target_type, target_value",
+            id,
+            &ids,
+        )
+        .fetch_all(tx.conn())
+        .await?
+        {
+            if let Some(i) = at(row.observable_id) {
+                observables[i].relationships.push(Relationship {
+                    kind: row.kind,
+                    target_type: row.target_type,
+                    target_value: row.target_value,
+                });
+            }
         }
     }
-    for row in sqlx::query!(
-        "SELECT id, observable_id, module, analysis_type, schema_version, summary, error, tags,
-                details, created_at, cached_at, pivot_links
-         FROM analysis.results
-         WHERE root_id = $1 AND observable_id = ANY($2)
-         ORDER BY observable_id, module",
-        id,
-        &ids,
-    )
-    .fetch_all(tx.conn())
-    .await?
-    {
-        if let Some(i) = at(row.observable_id) {
-            observables[i].results.push(ModuleResult {
-                id: row.id,
-                module: row.module,
-                analysis_type: row.analysis_type,
-                schema_version: row.schema_version,
-                summary: row.summary,
-                error: row.error,
-                tags: row.tags,
-                details: row.details,
-                created_at: row.created_at,
-                cached_at: row.cached_at,
-                pivot_links: links(row.pivot_links),
-            });
+    match load.details {
+        ResultDetails::All => {
+            for row in sqlx::query!(
+                "SELECT id, observable_id, module, analysis_type, schema_version, summary, error, tags,
+                        details, created_at, cached_at, pivot_links
+                 FROM analysis.results
+                 WHERE root_id = $1 AND observable_id = ANY($2)
+                 ORDER BY observable_id, module",
+                id,
+                &ids,
+            )
+            .fetch_all(tx.conn())
+            .await?
+            {
+                if let Some(i) = at(row.observable_id) {
+                    observables[i].results.push(ModuleResult {
+                        id: row.id,
+                        module: row.module,
+                        analysis_type: row.analysis_type,
+                        schema_version: row.schema_version,
+                        summary: row.summary,
+                        error: row.error,
+                        tags: row.tags,
+                        details: row.details,
+                        created_at: row.created_at,
+                        cached_at: row.cached_at,
+                        pivot_links: links(row.pivot_links),
+                    });
+                }
+            }
+        }
+        ResultDetails::Only(selected) => {
+            for row in sqlx::query!(
+                r#"SELECT id, observable_id, module, analysis_type, schema_version, summary, error, tags,
+                          CASE WHEN id = $3 THEN details ELSE '{}'::jsonb END AS "details!",
+                          created_at, cached_at, pivot_links
+                   FROM analysis.results
+                   WHERE root_id = $1 AND observable_id = ANY($2)
+                   ORDER BY observable_id, module"#,
+                id,
+                &ids,
+                selected,
+            )
+            .fetch_all(tx.conn())
+            .await?
+            {
+                if let Some(i) = at(row.observable_id) {
+                    observables[i].results.push(ModuleResult {
+                        id: row.id,
+                        module: row.module,
+                        analysis_type: row.analysis_type,
+                        schema_version: row.schema_version,
+                        summary: row.summary,
+                        error: row.error,
+                        tags: row.tags,
+                        details: row.details,
+                        created_at: row.created_at,
+                        cached_at: row.cached_at,
+                        pivot_links: links(row.pivot_links),
+                    });
+                }
+            }
         }
     }
     // a failed task has no result: the unique key is one task and one result per module, and a
     // result lands only with a task that ends done. The join says so anyway, as ace3 lists a
     // failure only where the module left no analysis to show it.
-    let failed_tasks = if failed {
+    let failed_tasks = if load.failed {
         sqlx::query!(
             "SELECT t.id, t.observable_id, t.module, t.error
          FROM queue.tasks t

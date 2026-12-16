@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT observable_id, kind, target_type, target_value\n         FROM analysis.relationships\n         WHERE root_id = $1 AND observable_id = ANY($2)\n         ORDER BY observable_id, kind, target_type, target_value",
+  "query": "SELECT observable_id, kind, target_type, target_value\n             FROM analysis.relationships\n             WHERE root_id = $1 AND observable_id = ANY($2)\n             ORDER BY observable_id, kind, target_type, target_value",
   "describe": {
     "columns": [
       {
@@ -61,5 +61,5 @@
       false
     ]
   },
-  "hash": "52be3495459e4d74ce6447c37fb9d2a8ccb6bfbeeb45f5f569620912138c0d5c"
+  "hash": "594cb2282c6793fc3ac957521fd21e71cfd714944a5279379fb3043288731645"
 }
