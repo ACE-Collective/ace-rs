@@ -6,10 +6,12 @@
 //! `check_interval_hours` haven't passed since the last rebuild; and after that only when a HEAD of
 //! some primary URL no longer matches the ETag, or failing that the Last-Modified, the last fetch
 //! recorded. A rebuild fetches each feed in order, from its primary URL and then each backup,
-//! normalizes each line as ace3 does (`ace_sdk::nrd::normalize_line`), and replaces the list in one
-//! transaction (`ace_core::nrd::Rebuild`), so `nrd_analyzer`'s read sees the old list until the new
-//! one is whole. A feed every URL of which fails aborts the rebuild and leaves the old list, and the
-//! run fails, as ace3's exits 1.
+//! normalizes each line as ace3 does (`ace_sdk::nrd::normalize_line`), streams bounded short
+//! transactions into an unpublished generation (`ace_core::nrd::Rebuild`), and publishes the
+//! generation pointer atomically once every feed succeeds. A feed every URL of which fails aborts
+//! the rebuild, marks its generation abandoned, and leaves the live list intact, and the run fails,
+//! as ace3's exits 1. Retired and abandoned generations are reclaimed in bounded batches outside
+//! publication (after a rebuild and on subsequent unchanged runs).
 //!
 //! The network: it runs in `ace serve`, which reaches the feeds, and through `ace_sdk::http`'s client,
 //! which always verifies certificates (with `nrd.ca_certificates` trusted besides the platform's). Each
@@ -23,7 +25,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use ace_core::nrd::{ListState, Rebuild, Source};
+use ace_core::nrd::{ListState, Rebuild, ReclaimReport, Source};
 use ace_sdk::http::HttpClient;
 use ace_sdk::{NrdList, NrdSection};
 use ace_service::{Actor, Service};
@@ -32,6 +34,7 @@ use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE, ETAG, LAST_MODIFIED};
 use reqwest::{Method, Response};
 use serde_json::{Value, json};
 use sha2::Digest;
+use tracing::Instrument;
 
 /// The longest one fetch of a feed may take, from connect to the end of its body.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -40,29 +43,82 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 pub const MAX_LIST_BYTES: u64 = 1 << 30;
 /// How many times one URL's body is fetched before the next URL: ace3's `STREAM_RETRY_ATTEMPTS`.
 const STREAM_ATTEMPTS: usize = 2;
+/// Bound on marking an unpublished generation abandoned on an error path.
+const ABORT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How the run went, for its row in `scheduler.runs`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refreshed {
-    /// Nothing to do, and why.
-    Unchanged(&'static str),
-    /// The list was rebuilt, for this reason.
+    /// Nothing to rebuild, and why; still carries any bounded cleanup performed on this run.
+    Unchanged {
+        why: &'static str,
+        reclaimed: Option<ReclaimReport>,
+        cleanup_error: Option<String>,
+    },
+    /// The list was rebuilt into a new generation, for this reason.
     Rebuilt {
         reason: &'static str,
+        generation_id: i64,
         state: ListState,
+        reclaimed: Option<ReclaimReport>,
+        cleanup_error: Option<String>,
     },
 }
 
 impl Refreshed {
+    pub fn cleanup_error(&self) -> Option<&str> {
+        match self {
+            Refreshed::Unchanged { cleanup_error, .. }
+            | Refreshed::Rebuilt { cleanup_error, .. } => cleanup_error.as_deref(),
+        }
+    }
+
     pub fn summary(&self) -> Value {
         match self {
-            Refreshed::Unchanged(why) => json!({"rebuilt": false, "why": why}),
-            Refreshed::Rebuilt { reason, state } => json!({
-                "rebuilt": true,
-                "reason": reason,
-                "row_count": state.row_count,
-                "sources": state.sources,
-            }),
+            Refreshed::Unchanged {
+                why,
+                reclaimed,
+                cleanup_error,
+            } => {
+                let mut value = json!({"rebuilt": false, "why": why});
+                if let Some(report) = reclaimed
+                    && (!report.generations.is_empty()
+                        || !report.stale_abandoned.is_empty()
+                        || report.more)
+                {
+                    value["reclaimed"] = json!(report);
+                }
+                if let Some(err) = cleanup_error {
+                    value["cleanup_error"] = json!(err);
+                }
+                value
+            }
+            Refreshed::Rebuilt {
+                reason,
+                generation_id,
+                state,
+                reclaimed,
+                cleanup_error,
+            } => {
+                let mut value = json!({
+                    "rebuilt": true,
+                    "reason": reason,
+                    "generation_id": generation_id,
+                    "row_count": state.row_count,
+                    "sources": state.sources,
+                });
+                if let Some(report) = reclaimed
+                    && (!report.generations.is_empty()
+                        || !report.stale_abandoned.is_empty()
+                        || report.more)
+                {
+                    value["reclaimed"] = json!(report);
+                }
+                if let Some(err) = cleanup_error {
+                    value["cleanup_error"] = json!(err);
+                }
+                value
+            }
         }
     }
 }
@@ -109,7 +165,11 @@ impl Refresher {
     ) -> Result<Refreshed, String> {
         if section.url_lists.is_empty() {
             tracing::info!("no nrd url_lists configured; nothing to do");
-            return Ok(Refreshed::Unchanged("no url_lists configured"));
+            return Ok(Refreshed::Unchanged {
+                why: "no url_lists configured",
+                reclaimed: None,
+                cleanup_error: None,
+            });
         }
         let config_hash = config_hash(&section.url_lists);
         let state = service.nrd_state(actor).await.map_err(|e| e.to_string())?;
@@ -130,12 +190,22 @@ impl Refresher {
                 elapsed.num_milliseconds() as f64 / 3_600_000.0,
                 section.check_interval_hours
             );
-            return Ok(Refreshed::Unchanged("inside check_interval_hours"));
+            let (reclaimed, cleanup_error) = reclaim_after_run(service, actor, None).await;
+            return Ok(Refreshed::Unchanged {
+                why: "inside check_interval_hours",
+                reclaimed,
+                cleanup_error,
+            });
         }
         // the clock isn't reset when upstream is unchanged, so every run asks again until it is
         if self.heads_match(&section.url_lists, &state.sources).await {
             tracing::debug!("HEAD check matched every stored ETag; no NRD refresh needed");
-            return Ok(Refreshed::Unchanged("upstream unchanged"));
+            let (reclaimed, cleanup_error) = reclaim_after_run(service, actor, None).await;
+            return Ok(Refreshed::Unchanged {
+                why: "upstream unchanged",
+                reclaimed,
+                cleanup_error,
+            });
         }
         self.rebuild(
             service,
@@ -156,45 +226,97 @@ impl Refresher {
         config_hash: &str,
         reason: &'static str,
     ) -> Result<Refreshed, String> {
-        tracing::info!("NRD refresh triggered by {reason}");
+        tracing::info!(reason, "NRD refresh triggered");
         let started = std::time::Instant::now();
+        // Reclaim stale or abandoned generations from earlier failed or timed-out ticks before
+        // allocating a new generation so repeated failures cannot accumulate generations unbounded.
+        // Bounded by MAX_CLEANUP_BATCHES and RECLAIM_TIME_BUDGET inside ace_core::nrd::reclaim.
+        let (pre_reclaimed, _) = reclaim_after_run(service, actor, None).await;
         let mut rebuild = service
             .nrd_rebuild(actor)
             .await
             .map_err(|e| e.to_string())?;
-        let mut sources = Vec::new();
-        for list in &section.url_lists {
-            let Some(source) = self.ingest(&mut rebuild, list).await? else {
-                tracing::error!(
-                    "all URLs (primary + backups) failed for list {}; aborting refresh",
-                    list.url
-                );
-                // dropped, the rebuild leaves the list as it was
-                return Err(format!(
-                    "every URL of the list {} failed, so the list is as it was",
-                    list.url
-                ));
-            };
-            if source.fetched_from != list.url {
-                tracing::warn!(
-                    "primary URL {} failed; fell back to {}",
-                    list.url,
-                    source.fetched_from
-                );
+        let generation_id = rebuild.generation_id();
+        let span = tracing::info_span!("nrd_rebuild", generation_id);
+        async move {
+            let mut sources = Vec::new();
+            for list in &section.url_lists {
+                match self.ingest(&mut rebuild, list).await {
+                    Ok(Some(source)) => {
+                        if source.fetched_from != list.url {
+                            tracing::warn!(
+                                generation_id,
+                                primary_url = %list.url,
+                                fetched_from = %source.fetched_from,
+                                "primary NRD feed URL failed; fell back to backup"
+                            );
+                        }
+                        sources.push(source);
+                    }
+                    Ok(None) => {
+                        tracing::error!(
+                            generation_id,
+                            url = %list.url,
+                            "all URLs (primary + backups) failed for NRD list; aborting refresh"
+                        );
+                        abort_rebuild(rebuild).await;
+                        // Best-effort reclaim of the just-abandoned generation; reclaim_after_run
+                        // already logs any cleanup error at ERROR, and the feed failure error wins.
+                        let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
+                        return Err(format!(
+                            "every URL of the list {} failed, so the list is as it was",
+                            list.url
+                        ));
+                    }
+                    Err(err) => {
+                        tracing::error!(
+                            generation_id,
+                            url = %list.url,
+                            error = %err,
+                            "ingesting NRD feed into generation failed"
+                        );
+                        abort_rebuild(rebuild).await;
+                        // Best-effort reclaim of the just-abandoned generation; reclaim_after_run
+                        // already logs any cleanup error at ERROR, and the ingest error wins.
+                        let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
+                        return Err(err);
+                    }
+                }
             }
-            sources.push(source);
+            let state = match rebuild.commit(config_hash, sources).await {
+                Ok(state) => state,
+                Err(e) => {
+                    tracing::error!(
+                        generation_id,
+                        error = %e,
+                        "committing NRD generation failed"
+                    );
+                    // Best-effort reclaim of the generation commit marked abandoned; reclaim_after_run
+                    // already logs any cleanup error at ERROR, and the commit error wins.
+                    let _ = reclaim_after_run(service, actor, Some(generation_id)).await;
+                    return Err(format!("recording the list: {e}"));
+                }
+            };
+            tracing::info!(
+                generation_id,
+                row_count = state.row_count,
+                lists = state.sources.len(),
+                duration_ms = started.elapsed().as_millis() as u64,
+                "NRD refresh completed"
+            );
+            let (post_reclaimed, cleanup_error) =
+                reclaim_after_run(service, actor, Some(generation_id)).await;
+            let reclaimed = merge_reclaim_reports(pre_reclaimed, post_reclaimed);
+            Ok(Refreshed::Rebuilt {
+                reason,
+                generation_id,
+                state,
+                reclaimed,
+                cleanup_error,
+            })
         }
-        let state = rebuild
-            .commit(config_hash, sources)
-            .await
-            .map_err(|e| format!("recording the list: {e}"))?;
-        tracing::info!(
-            "NRD refresh completed: rebuilt {} domains across {} lists in {:.1} seconds",
-            state.row_count,
-            state.sources.len(),
-            started.elapsed().as_secs_f64()
-        );
-        Ok(Refreshed::Rebuilt { reason, state })
+        .instrument(span)
+        .await
     }
 
     /// ace3's `_ingest_one_list`: the list's domains from its primary URL or the first backup that
@@ -328,6 +450,70 @@ impl Refresher {
             }
         }
         true
+    }
+}
+
+/// Marks an unpublished generation abandoned on an error path, bounded so a hung database cannot
+/// stall failure reporting.
+async fn abort_rebuild(rebuild: Rebuild) {
+    let generation_id = rebuild.generation_id();
+    match tokio::time::timeout(ABORT_TIMEOUT, rebuild.abort()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(
+                generation_id,
+                error = %format!("{err:#}"),
+                "marking aborted NRD generation abandoned failed"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                generation_id,
+                timeout_secs = ABORT_TIMEOUT.as_secs(),
+                "timed out marking aborted NRD generation abandoned"
+            );
+        }
+    }
+}
+
+/// Combines a pre-rebuild reclamation report with a post-publish reclamation report so the run's
+/// summary reflects every generation reclaimed during the tick.
+fn merge_reclaim_reports(
+    pre: Option<ReclaimReport>,
+    post: Option<ReclaimReport>,
+) -> Option<ReclaimReport> {
+    match (pre, post) {
+        (None, other) | (other, None) => other,
+        (Some(mut first), Some(second)) => {
+            first.stale_abandoned.extend(second.stale_abandoned);
+            first.generations.extend(second.generations);
+            first.rows_deleted += second.rows_deleted;
+            first.batches += second.batches;
+            first.more = second.more;
+            Some(first)
+        }
+    }
+}
+
+/// Runs bounded reclamation of retired and abandoned generations outside publication, logging any
+/// error at ERROR so operators see cleanup failures without undoing a published generation.
+async fn reclaim_after_run(
+    service: &Service,
+    actor: &Actor,
+    generation_id: Option<i64>,
+) -> (Option<ReclaimReport>, Option<String>) {
+    // Bounded by MAX_CLEANUP_BATCHES, RECLAIM_TIME_BUDGET, and Postgres statement_timeout.
+    match service.nrd_reclaim(actor).await {
+        Ok(report) => (Some(report), None),
+        Err(err) => {
+            let message = format!("{err:#}");
+            tracing::error!(
+                ?generation_id,
+                error = %message,
+                "reclaiming retired NRD generations failed"
+            );
+            (None, Some(message))
+        }
     }
 }
 

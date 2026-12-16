@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT active_generation_id FROM nrd.state WHERE id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active_generation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "nrd.state",
+            "name": "active_generation_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6a6fd77a1a5a85517b5478937b69848c596d4b6ff12529e0db01096cc2898075"
+}

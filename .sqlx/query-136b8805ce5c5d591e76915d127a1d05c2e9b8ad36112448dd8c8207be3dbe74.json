@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE nrd.generations\n             SET cleanup_cursor = $2, updated_at = now()\n             WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "136b8805ce5c5d591e76915d127a1d05c2e9b8ad36112448dd8c8207be3dbe74"
+}

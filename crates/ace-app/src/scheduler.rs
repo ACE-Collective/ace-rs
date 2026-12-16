@@ -560,7 +560,10 @@ impl Task {
                         let done = refresher
                             .refresh(&ctx.service, &ctx.actor, &ctx.overlay.nrd, ctx.started_at)
                             .await?;
-                        Ok(Done::ok(done.summary()))
+                        Ok(Done {
+                            summary: done.summary(),
+                            error: done.cleanup_error().map(str::to_owned),
+                        })
                     })
                 },
             ),

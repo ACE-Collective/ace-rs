@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE nrd.generations g\n                 SET status = 'abandoned', abandoned_at = now(), updated_at = now()\n                 WHERE g.id IN (\n                     SELECT id\n                     FROM nrd.generations\n                     WHERE status = 'building'\n                       AND cleaned_at IS NULL\n                       AND updated_at < now() - make_interval(secs => $1)\n                       AND id IS DISTINCT FROM (SELECT active_generation_id FROM nrd.state WHERE id)\n                     ORDER BY id\n                     LIMIT $2\n                     FOR UPDATE SKIP LOCKED\n                 )\n                 RETURNING g.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "nrd.generations",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Float8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "22f3f033dbd3ccddf64f331f110017151a8121ee7debc3099d6564ca644332da"
+}

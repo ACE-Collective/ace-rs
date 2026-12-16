@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE nrd.generations\n                         SET status = 'published', published_at = now(), updated_at = now()\n                         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1d874fcd4c37bd54fa4665b7e2b307553a064480f15ac61d3b50dd01dc114b58"
+}

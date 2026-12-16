@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n                     split_part(btrim(min(ctid)::text, '()'), ',', 1)::bigint AS min_block,\n                     split_part(btrim(max(ctid)::text, '()'), ',', 1)::bigint AS max_block\n                 FROM nrd.generation_domains\n                 WHERE generation_id = $1 AND attempt_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "min_block",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "max_block",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b4e25f46aaa08d04180f34c46645cce744edc5c5c0ac0c1bf03bef603dc8518e"
+}

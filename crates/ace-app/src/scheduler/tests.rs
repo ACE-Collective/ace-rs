@@ -2769,8 +2769,8 @@ async fn nrd_refresh_verifies_certificates_and_runs_as_its_component() {
     );
 }
 
-/// When a rebuild clears `nrd.domains` and ingests the first feed, a later feed failure rolls the
-/// whole transaction back so the previous domains, count, and source metadata stay intact.
+/// When a rebuild ingests the first feed and a later feed fails, the unpublished generation is
+/// abandoned and reclaimed without touching the active generation, count, or source metadata.
 #[tokio::test]
 async fn nrd_refresh_failed_feed_after_deletion_keeps_previous_list_intact() {
     let fixture = Fixture::new().await;
@@ -2800,13 +2800,17 @@ async fn nrd_refresh_failed_feed_after_deletion_keeps_previous_list_intact() {
     assert!(matches!(initial, crate::nrd::Refreshed::Rebuilt { .. }));
 
     // Age past check_interval_hours, update the first feed so HEAD triggers a rebuild, and remove
-    // the second feed so it fails after DELETE FROM nrd.domains and after the first feed ingests.
+    // the second feed so it fails after the first feed ingests into the new generation.
     age_nrd_state(fixture.db(), 25).await;
     let before_domains = ace_core::nrd::domains(fixture.db()).await.expect("reads");
     let before_state = ace_core::nrd::state(fixture.db())
         .await
         .expect("reads")
         .expect("state present");
+    let before_gen = ace_core::nrd::active_generation(fixture.db())
+        .await
+        .expect("reads active generation")
+        .expect("active generation present");
     assert!(!before_domains.is_empty());
     assert_eq!(before_state.row_count as usize, before_domains.len());
 
@@ -2838,12 +2842,553 @@ async fn nrd_refresh_failed_feed_after_deletion_keeps_previous_list_intact() {
         .expect("state present");
     assert_eq!(after_domains, before_domains);
     assert_eq!(after_state, before_state);
+    assert_eq!(
+        ace_core::nrd::active_generation(fixture.db())
+            .await
+            .expect("reads active generation"),
+        Some(before_gen)
+    );
+    let remaining_abandoned_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM nrd.generation_domains gd
+         JOIN nrd.generations g ON g.id = gd.generation_id
+         WHERE g.status = 'abandoned'",
+    )
+    .fetch_one(fixture.db().pool())
+    .await
+    .expect("counts abandoned rows");
+    assert_eq!(
+        remaining_abandoned_rows, 0,
+        "abandoned generation rows must be reclaimed after failed refresh"
+    );
 
     let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
         .fetch_one(fixture.db().pool())
         .await
         .expect("reads statement_timeout");
     assert_eq!(timeout, "1min");
+}
+
+/// `nrd_refresh` reclaims retired generations outside publication, surfaces cleanup errors to
+/// operators without undoing a published generation, and resumes unfinished cleanup on the next
+/// unchanged run.
+#[tokio::test]
+async fn nrd_refresh_reports_cleanup_failure_and_resumes_on_unchanged_run() {
+    let fixture = Fixture::new().await;
+    let (base, feeds, _) = feed_server(false).await;
+    let refresher = crate::nrd::Refresher::new(&ace_sdk::NrdSection::default())
+        .expect("a client")
+        .without_backoff();
+    serve_feed(&feeds, "/first.txt", "first.txt", Some("\"v1\""), None);
+    let section = nrd_section(&base, &[("/first.txt", &[])]);
+
+    let first = refresher
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
+        .await
+        .expect("initial build succeeds");
+    let crate::nrd::Refreshed::Rebuilt {
+        generation_id: gen1,
+        ..
+    } = first
+    else {
+        panic!("expected Rebuilt, got {first:?}");
+    };
+
+    // Fail any cleanup DELETE during the second rebuild; publication must still succeed while
+    // surfacing cleanup_error and logging ERROR.
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION public.nrd_block_cleanup() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'blocked cleanup for test';
+           END;
+           $$;
+           CREATE TRIGGER nrd_block_cleanup
+           BEFORE DELETE ON nrd.generation_domains
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_block_cleanup();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs cleanup blocker");
+
+    age_nrd_state(fixture.db(), 25).await;
+    serve_feed(&feeds, "/first.txt", "changed.txt", Some("\"v2\""), None);
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let second = refresher
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
+        .await
+        .expect("publication succeeds even when post-publish cleanup fails");
+    let logged = logs.text();
+    drop(logs);
+
+    let crate::nrd::Refreshed::Rebuilt {
+        generation_id: gen2,
+        ref cleanup_error,
+        ..
+    } = second
+    else {
+        panic!("expected Rebuilt, got {second:?}");
+    };
+    assert_ne!(gen1, gen2);
+    assert!(
+        cleanup_error
+            .as_deref()
+            .is_some_and(|e| e.contains("blocked cleanup for test")),
+        "expected cleanup_error, got {cleanup_error:?}"
+    );
+    assert!(
+        logged.lines().any(|line| {
+            line.contains("ERROR") && line.contains("reclaiming retired NRD generations failed")
+        }),
+        "expected ERROR log on cleanup failure, got:\n{logged}"
+    );
+    assert_eq!(
+        ace_core::nrd::active_generation(fixture.db())
+            .await
+            .expect("reads active"),
+        Some(gen2)
+    );
+    assert_eq!(
+        ace_core::nrd::domains(fixture.db()).await.expect("reads"),
+        vec!["ace4-changed.com", "ace4-fresh.com"]
+    );
+
+    // Unblock cleanup and run again inside check_interval_hours: no rebuild, but retired gen1 is
+    // reclaimed cleanly.
+    sqlx::raw_sql("DROP TRIGGER nrd_block_cleanup ON nrd.generation_domains")
+        .execute(fixture.db().pool())
+        .await
+        .expect("drops cleanup blocker");
+
+    let third = refresher
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
+        .await
+        .expect("unchanged run succeeds");
+    let crate::nrd::Refreshed::Unchanged {
+        why,
+        reclaimed,
+        cleanup_error,
+    } = third
+    else {
+        panic!("expected Unchanged, got {third:?}");
+    };
+    assert_eq!(why, "inside check_interval_hours");
+    assert_eq!(cleanup_error, None);
+    let reclaimed = reclaimed.expect("reclaim report present");
+    assert_eq!(reclaimed.rows_deleted, 11);
+    assert!(!reclaimed.more);
+    let gen1_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id = $1")
+            .bind(gen1)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("counts gen1 rows");
+    assert_eq!(gen1_rows, 0);
+}
+
+/// Repeated failed or timed-out rebuilds do not accumulate generations: pre-rebuild reclamation
+/// cleans stale timed-out generations before `Rebuild::begin` allocates a new one, ingest and
+/// commit DB errors mark their unpublished generation abandoned and reclaim its rows immediately,
+/// and a successful rebuild merges pre- and post-rebuild reclaim reports.
+#[tokio::test]
+async fn nrd_refresh_reclaims_stale_and_failed_generations_across_repeated_failures() {
+    let fixture = Fixture::new().await;
+    let (base, feeds, _) = feed_server(false).await;
+    let refresher = crate::nrd::Refresher::new(&ace_sdk::NrdSection::default())
+        .expect("a client")
+        .without_backoff();
+    serve_feed(&feeds, "/first.txt", "first.txt", Some("\"v1\""), None);
+    let section = nrd_section(&base, &[("/first.txt", &[])]);
+
+    let initial = refresher
+        .refresh(&fixture.service, &nrd_actor(), &section, Utc::now())
+        .await
+        .expect("initial build succeeds");
+    let crate::nrd::Refreshed::Rebuilt {
+        generation_id: live_gen,
+        ..
+    } = initial
+    else {
+        panic!("expected Rebuilt, got {initial:?}");
+    };
+
+    // Simulate a timed-out rebuild left in `building` past STALE_GENERATION_AGE.
+    let mut timed_out = ace_core::nrd::Rebuild::begin(fixture.db())
+        .await
+        .expect("begins timed-out gen");
+    let timed_out_gen = timed_out.generation_id();
+    timed_out
+        .add(&[
+            "timed-out-1.example".to_owned(),
+            "timed-out-2.example".to_owned(),
+        ])
+        .await
+        .expect("adds timed-out rows");
+    drop(timed_out);
+    sqlx::query("UPDATE nrd.generations SET updated_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(timed_out_gen)
+        .execute(fixture.db().pool())
+        .await
+        .expect("backdates timed-out generation");
+
+    serve_feed(&feeds, "/second.txt", "changed.txt", Some("\"v2\""), None);
+    let two_feeds = nrd_section(&base, &[("/first.txt", &[]), ("/second.txt", &[])]);
+
+    // 1. Fail `Rebuild::begin` before any post-error `reclaim_after_run` runs so only pre-rebuild
+    // reclamation can abandon and clean `timed_out_gen`.
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION public.nrd_fail_begin_fn() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'simulated begin db error';
+           END;
+           $$;
+           CREATE TRIGGER nrd_fail_begin
+           BEFORE INSERT ON nrd.generations
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_fail_begin_fn();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs begin failure trigger");
+
+    let begin_err = refresher
+        .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
+        .await
+        .expect_err("Rebuild::begin DB failure must fail refresh");
+    assert!(
+        begin_err.contains("simulated begin db error"),
+        "{begin_err}"
+    );
+    let (timed_out_status, timed_out_cleaned): (String, bool) =
+        sqlx::query_as("SELECT status, cleaned_at IS NOT NULL FROM nrd.generations WHERE id = $1")
+            .bind(timed_out_gen)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("reads timed-out generation state");
+    assert_eq!(
+        timed_out_status, "abandoned",
+        "pre-rebuild reclaim must abandon stale generation before Rebuild::begin"
+    );
+    assert!(
+        timed_out_cleaned,
+        "pre-rebuild reclaim must clean stale generation before Rebuild::begin"
+    );
+    let timed_out_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id = $1")
+            .bind(timed_out_gen)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("counts timed-out rows");
+    assert_eq!(
+        timed_out_rows, 0,
+        "pre-rebuild reclaim must delete stale generation rows before Rebuild::begin"
+    );
+
+    // 2. Drop begin trigger and trigger a DB error during ingest (after feeding 1st URL, fail 2nd).
+    sqlx::raw_sql(
+        r#"DROP TRIGGER nrd_fail_begin ON nrd.generations;
+           CREATE TABLE public.nrd_fail_second_insert (calls integer NOT NULL DEFAULT 0);
+           INSERT INTO public.nrd_fail_second_insert VALUES (0);
+           CREATE FUNCTION public.nrd_fail_second_insert_fn() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           DECLARE
+               n integer;
+           BEGIN
+               UPDATE public.nrd_fail_second_insert SET calls = calls + 1 RETURNING calls INTO n;
+               IF n = 2 THEN
+                   RAISE EXCEPTION 'simulated ingest db error';
+               END IF;
+               RETURN NULL;
+           END;
+           $$;
+           CREATE TRIGGER nrd_fail_second_insert
+           BEFORE INSERT ON nrd.generation_domains
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_fail_second_insert_fn();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs ingest failure trigger");
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let ingest_err = refresher
+        .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
+        .await
+        .expect_err("ingest DB failure must fail refresh");
+    let ingest_logs = logs.text();
+    drop(logs);
+    assert!(
+        ingest_err.contains("simulated ingest db error"),
+        "{ingest_err}"
+    );
+    let expected_second_url = format!("{base}/second.txt");
+    assert!(
+        ingest_logs.lines().any(|line| {
+            line.contains("ERROR")
+                && line.contains("nrd_rebuild")
+                && line.contains("generation_id=")
+                && line.contains(&format!("url={expected_second_url}"))
+                && line.contains("simulated ingest db error")
+        }),
+        "expected ERROR log with generation_id and url on ingest DB failure, got:\n{ingest_logs}"
+    );
+
+    // The ingest-failed generation must be abandoned and cleaned (zero uncleaned non-live
+    // generations and zero rows outside live_gen).
+    let uncleaned_non_live: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nrd.generations WHERE id <> $1 AND cleaned_at IS NULL",
+    )
+    .bind(live_gen)
+    .fetch_one(fixture.db().pool())
+    .await
+    .expect("counts uncleaned non-live generations");
+    assert_eq!(
+        uncleaned_non_live, 0,
+        "ingest-failed generation must be reclaimed"
+    );
+    let non_live_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1")
+            .bind(live_gen)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("counts non-live rows");
+    assert_eq!(non_live_rows, 0);
+
+    // 3. Drop ingest trigger and fail `rebuild.commit` with a DB error on `UPDATE nrd.state`.
+    sqlx::raw_sql(
+        r#"DROP TRIGGER nrd_fail_second_insert ON nrd.generation_domains;
+           CREATE FUNCTION public.nrd_fail_state_update_fn() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'simulated commit db error';
+           END;
+           $$;
+           CREATE TRIGGER nrd_fail_state_update
+           BEFORE UPDATE ON nrd.state
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_fail_state_update_fn();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs commit failure trigger");
+
+    let logs = ace_testkit::LogCapture::this_thread();
+    let commit_err = refresher
+        .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
+        .await
+        .expect_err("commit DB failure must fail refresh");
+    let commit_logs = logs.text();
+    drop(logs);
+    assert!(
+        commit_err.contains("simulated commit db error"),
+        "{commit_err}"
+    );
+    assert!(
+        commit_logs.lines().any(|line| {
+            line.contains("ERROR")
+                && line.contains("nrd_rebuild")
+                && line.contains("generation_id=")
+                && line.contains("simulated commit db error")
+        }),
+        "expected ERROR log with generation_id on commit DB failure, got:\n{commit_logs}"
+    );
+
+    let uncleaned_after_commit_err: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM nrd.generations WHERE id <> $1 AND cleaned_at IS NULL",
+    )
+    .bind(live_gen)
+    .fetch_one(fixture.db().pool())
+    .await
+    .expect("counts uncleaned after commit error");
+    assert_eq!(
+        uncleaned_after_commit_err, 0,
+        "commit-failed generation must be marked abandoned and reclaimed immediately"
+    );
+    let non_live_rows_after_commit: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM nrd.generation_domains WHERE generation_id <> $1")
+            .bind(live_gen)
+            .fetch_one(fixture.db().pool())
+            .await
+            .expect("counts non-live rows after commit error");
+    assert_eq!(non_live_rows_after_commit, 0);
+    assert_eq!(
+        ace_core::nrd::active_generation(fixture.db())
+            .await
+            .expect("active intact"),
+        Some(live_gen)
+    );
+
+    // 4. Drop commit trigger, leave a stale timed-out generation, and run a successful rebuild:
+    // the returned ReclaimReport must merge pre-rebuild and post-publish reclamation.
+    sqlx::raw_sql("DROP TRIGGER nrd_fail_state_update ON nrd.state")
+        .execute(fixture.db().pool())
+        .await
+        .expect("drops commit failure trigger");
+
+    let mut stale_before_success = ace_core::nrd::Rebuild::begin(fixture.db())
+        .await
+        .expect("begins stale gen before success");
+    let stale_before_success_id = stale_before_success.generation_id();
+    stale_before_success
+        .add(&[
+            "stale-success-1.example".to_owned(),
+            "stale-success-2.example".to_owned(),
+        ])
+        .await
+        .expect("adds stale rows");
+    drop(stale_before_success);
+    sqlx::query("UPDATE nrd.generations SET updated_at = now() - interval '1 hour' WHERE id = $1")
+        .bind(stale_before_success_id)
+        .execute(fixture.db().pool())
+        .await
+        .expect("backdates stale generation");
+
+    let rebuilt = refresher
+        .refresh(&fixture.service, &nrd_actor(), &two_feeds, Utc::now())
+        .await
+        .expect("rebuild succeeds after triggers are removed");
+    let crate::nrd::Refreshed::Rebuilt {
+        generation_id: published_gen,
+        reclaimed,
+        cleanup_error,
+        ..
+    } = rebuilt
+    else {
+        panic!("expected Rebuilt, got {rebuilt:?}");
+    };
+    assert_ne!(published_gen, live_gen);
+    assert_eq!(cleanup_error, None);
+    let report = reclaimed.expect("merged reclaim report present");
+    assert_eq!(report.stale_abandoned, vec![stale_before_success_id]);
+    let reclaimed_ids: Vec<i64> = report.generations.iter().map(|g| g.generation_id).collect();
+    assert_eq!(reclaimed_ids, vec![stale_before_success_id, live_gen]);
+    assert_eq!(report.rows_deleted, 13);
+    assert_eq!(report.batches, 2);
+    assert!(!report.more);
+}
+
+/// Running `nrd_refresh` through the scheduler records cleanup failures in `scheduler.runs`
+/// (`outcome = "failed"`, `error`, and `summary.cleanup_error`) while keeping the published
+/// `generation_id`, and records `summary.reclaimed` once cleanup succeeds on the next unchanged run.
+#[tokio::test]
+async fn nrd_refresh_scheduler_records_cleanup_failure_and_reclaim_summary() {
+    let fixture = Fixture::new().await;
+    let (base, feeds, _) = feed_server(false).await;
+    serve_feed(&feeds, "/first.txt", "first.txt", Some("\"v1\""), None);
+    let section = nrd_section(&base, &[("/first.txt", &[])]);
+    let overlay = ace_sdk::Overlay {
+        nrd: section,
+        ..ace_sdk::Overlay::default()
+    };
+    let task = builtin("nrd_refresh");
+
+    let run_nrd = |expected_runs: usize| {
+        let task = task.clone();
+        let overlay = overlay.clone();
+        let fixture = &fixture;
+        async move {
+            make_due(fixture.db(), &task).await;
+            let stop = CancellationToken::new();
+            let running = tokio::spawn(
+                fixture
+                    .scheduler(vec![task], "test/1")
+                    .with_overlay(overlay)
+                    .run(stop.clone()),
+            );
+            let runs = ended_runs(fixture.db(), "nrd_refresh", expected_runs).await;
+            stop.cancel();
+            running.await.expect("the scheduler stops");
+            runs.into_iter().next().expect("latest run")
+        }
+    };
+
+    // Run 1: initial rebuild succeeds and records generation_id without cleanup_error or reclaimed.
+    let run1 = run_nrd(1).await;
+    let gen1 = ace_core::nrd::active_generation(fixture.db())
+        .await
+        .expect("reads active")
+        .expect("gen1 active");
+    assert_eq!(run1.outcome.as_deref(), Some("succeeded"), "{run1:?}");
+    assert_eq!(run1.error, None);
+    let summary1 = run1.summary.expect("run1 summary");
+    assert_eq!(summary1["rebuilt"], json!(true));
+    assert_eq!(summary1["generation_id"], json!(gen1));
+    assert_eq!(summary1["row_count"], json!(11));
+    assert_eq!(summary1.get("cleanup_error"), None);
+    assert_eq!(summary1.get("reclaimed"), None);
+
+    // Run 2: block cleanup DELETE during the second rebuild; publication succeeds while the
+    // scheduler run records outcome="failed", error, generation_id, and summary.cleanup_error.
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION public.nrd_block_cleanup_sched() RETURNS trigger
+           LANGUAGE plpgsql AS $$
+           BEGIN
+               RAISE EXCEPTION 'blocked cleanup for scheduler test';
+           END;
+           $$;
+           CREATE TRIGGER nrd_block_cleanup_sched
+           BEFORE DELETE ON nrd.generation_domains
+           FOR EACH STATEMENT
+           EXECUTE FUNCTION public.nrd_block_cleanup_sched();"#,
+    )
+    .execute(fixture.db().pool())
+    .await
+    .expect("installs cleanup blocker");
+    age_nrd_state(fixture.db(), 25).await;
+    serve_feed(&feeds, "/first.txt", "changed.txt", Some("\"v2\""), None);
+
+    let run2 = run_nrd(2).await;
+    let gen2 = ace_core::nrd::active_generation(fixture.db())
+        .await
+        .expect("reads active")
+        .expect("gen2 active");
+    assert_ne!(gen1, gen2);
+    assert_eq!(run2.outcome.as_deref(), Some("failed"), "{run2:?}");
+    assert!(
+        run2.error
+            .as_deref()
+            .is_some_and(|e| e.contains("blocked cleanup for scheduler test")),
+        "expected cleanup failure in scheduler.runs.error, got: {:?}",
+        run2.error
+    );
+    let summary2 = run2.summary.expect("run2 summary");
+    assert_eq!(summary2["rebuilt"], json!(true));
+    assert_eq!(summary2["generation_id"], json!(gen2));
+    assert_eq!(summary2["row_count"], json!(2));
+    assert!(
+        summary2["cleanup_error"]
+            .as_str()
+            .is_some_and(|e| e.contains("blocked cleanup for scheduler test")),
+        "expected cleanup_error in summary, got: {summary2}"
+    );
+
+    // Run 3: unblock cleanup and run inside check_interval_hours; scheduler records succeeded and
+    // summary.reclaimed with retired gen1 deleted.
+    sqlx::raw_sql("DROP TRIGGER nrd_block_cleanup_sched ON nrd.generation_domains")
+        .execute(fixture.db().pool())
+        .await
+        .expect("drops cleanup blocker");
+
+    let run3 = run_nrd(3).await;
+    assert_eq!(run3.outcome.as_deref(), Some("succeeded"), "{run3:?}");
+    assert_eq!(run3.error, None);
+    let summary3 = run3.summary.expect("run3 summary");
+    assert_eq!(summary3["rebuilt"], json!(false));
+    assert_eq!(summary3["why"], json!("inside check_interval_hours"));
+    assert_eq!(summary3.get("cleanup_error"), None);
+    assert_eq!(summary3["reclaimed"]["rows_deleted"], json!(11));
+    assert_eq!(summary3["reclaimed"]["more"], json!(false));
+    assert_eq!(
+        summary3["reclaimed"]["generations"][0]["generation_id"],
+        json!(gen1)
+    );
+    assert_eq!(
+        summary3["reclaimed"]["generations"][0]["completed"],
+        json!(true)
+    );
 }
 
 /// A root in `mode`, with a pass in progress or not.

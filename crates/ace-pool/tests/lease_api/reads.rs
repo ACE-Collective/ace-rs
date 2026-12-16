@@ -851,11 +851,14 @@ async fn insert_nrd_fixture(core: &Core) {
         .iter()
         .map(|d| d.as_str().expect("a domain").to_owned())
         .collect();
-    sqlx::query("INSERT INTO nrd.domains (domain) SELECT unnest($1::text[])")
-        .bind(&domains)
-        .execute(core.test_db.db().pool())
+    let mut rebuild = ace_core::nrd::Rebuild::begin(core.test_db.db())
         .await
-        .expect("inserts");
+        .expect("begins fixture rebuild");
+    rebuild.add(&domains).await.expect("inserts");
+    rebuild
+        .commit("fixture", Vec::new())
+        .await
+        .expect("publishes fixture");
 }
 
 /// `newly-registered` (PLAN.md 7.4): for each value ace3's nrd_analyzer dumps have, the core finds

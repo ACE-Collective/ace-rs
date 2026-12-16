@@ -1409,7 +1409,9 @@ async fn a_kept_results_reads_go_before_the_lock_and_its_writes_under_it() {
     assert!(
         sent_as(
             before,
-            &["SELECT EXISTS (SELECT 1 FROM nrd.domains WHERE domain = ANY($1))"]
+            &[
+                "SELECT CASE WHEN active.generation_id IS NOT NULL THEN EXISTS ( SELECT 1 FROM nrd.generation_domains"
+            ]
         ),
         "{before:#?}"
     );
@@ -1426,7 +1428,11 @@ async fn a_kept_results_reads_go_before_the_lock_and_its_writes_under_it() {
         "{under:#?}"
     );
     assert!(
-        !under.iter().any(|s| s.contains("nrd.domains")),
+        !under.iter().any(|s| {
+            s.contains("nrd.domains")
+                || s.contains("nrd.generation_domains")
+                || s.contains("nrd.state")
+        }),
         "{under:#?}"
     );
     let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM cache.results")

@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT active_generation_id, last_refreshed_at\n                         FROM nrd.state\n                         WHERE id\n                         FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active_generation_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "nrd.state",
+            "name": "active_generation_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "last_refreshed_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "nrd.state",
+            "name": "last_refreshed_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "f1af26b7b8c6035c70b240206ef04ca249cad48e6857c7cffd08fe931486cb21"
+}

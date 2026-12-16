@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH active AS (\n               SELECT (SELECT active_generation_id FROM nrd.state WHERE id) AS generation_id\n           )\n           SELECT domain AS \"domain!\"\n           FROM (\n               SELECT d.domain\n               FROM active\n               JOIN nrd.generation_domains d\n                 ON active.generation_id IS NOT NULL\n                AND d.generation_id = active.generation_id\n               UNION ALL\n               SELECT d.domain\n               FROM active\n               JOIN nrd.domains d\n                 ON active.generation_id IS NULL\n           ) AS current_list\n           ORDER BY domain COLLATE \"C\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "domain!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "59dccfe5aa1d467e3dab783be686fca43e7bb5b1bdd9ae9fd09b0c2b441a9af8"
+}
