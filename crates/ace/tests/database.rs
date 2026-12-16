@@ -198,6 +198,11 @@ async fn verify_mode_catches_unfinished_maintenance_before_any_caller_runs() {
         &["serve", "--mode", "web"],
         &["serve-ai"],
         &["user", "create-first", "alice"],
+        &[
+            "root",
+            "normal-form",
+            "00000000-0000-0000-0000-000000000000",
+        ],
         &["remediation", "backfill-coverage"],
     ] {
         let stderr = failed_start(&mut inspector(&test), args).await;
@@ -425,6 +430,13 @@ async fn permissions_include_inheritance_and_strict_coverage() {
         .await
         .unwrap();
         db(&mut inspector(&child), &full, 0).await;
+
+        let mut incomplete = full.to_vec();
+        incomplete.extend(["--client", "scheduler"]);
+        assert_eq!(
+            db(&mut inspector(&child), &incomplete, 1).await["failed_stage"],
+            "coverage"
+        );
 
         let ai = format!("{name}_ai");
         let start = || {
@@ -834,4 +846,93 @@ async fn populated_databases_require_intact_history() {
             assert_eq!(history().await, before, "{damage}: {action}");
         }
     }
+}
+
+#[tokio::test]
+async fn offline_compatibility_matches_live_reports() {
+    let mut offline = Command::new(env!("CARGO_BIN_EXE_ace"));
+    offline
+        .env_clear()
+        .kill_on_drop(true)
+        .env("ACE_RS_DATABASE_URL_SECRET", "file:/missing");
+    let contract = db(&mut offline, &["compatibility"], 0).await;
+    let target = latest_migration();
+    assert_eq!(contract["version"], 1);
+    assert_eq!(contract["target"], target);
+    for client in [
+        "core",
+        "web",
+        "ai",
+        "scheduler",
+        "collectors",
+        "hunts",
+        "exports",
+        "reporting",
+        "operator",
+    ] {
+        assert_eq!(
+            contract["clients"][client],
+            serde_json::json!([target]),
+            "{client}"
+        );
+    }
+    let test = TestDb::new().await;
+    assert_eq!(
+        db(
+            &mut inspector(&test),
+            &["verify", "--client", "web", "--client", "typo"],
+            1
+        )
+        .await["failed_stage"],
+        "compatibility"
+    );
+    for args in [&["status"][..], &["verify", "--client", "web"]] {
+        let report = db(&mut inspector(&test), args, 0).await;
+        assert_eq!(report["schema"]["compatibility"], contract);
+        for row in report["schema"]["applied"].as_array().unwrap() {
+            assert_eq!(
+                contract["checksums"][row["version"].to_string()],
+                row["checksum"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unapproved_removal_blocks_restart_verification_and_migration() {
+    let test = TestDb::new().await;
+    let pool = test.db().pool();
+    let version = latest_migration() + 1;
+    let removal = "ALTER TABLE workspace_metrics.events DROP COLUMN timing";
+    sqlx::query(removal).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO public._sqlx_migrations
+            (version, description, success, checksum, execution_time)
+         VALUES ($1, 'remove timing', true, sha384(convert_to($2, 'UTF8')), 0)",
+    )
+    .bind(version)
+    .bind(removal)
+    .execute(pool)
+    .await
+    .unwrap();
+    for args in [
+        &["status"][..],
+        &["verify", "--client", "web"],
+        &["migrate"],
+    ] {
+        let report = db(&mut ace(&test), args, 1).await;
+        assert_eq!(report["failed_stage"], "history");
+        let last = report["schema"]["applied"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(last["version"], version);
+        assert_eq!(last["issue"], "unknown");
+    }
+    let stderr = failed_start(&mut inspector(&test), &["serve", "--mode", "web"]).await;
+    assert!(
+        stderr.contains(&format!("unknown at version {version}")),
+        "{stderr}"
+    );
 }

@@ -29,6 +29,7 @@ pub fn run(command: RootCommand) -> Result<ExitCode> {
         let db = Db::connect(&DbConfig::from_env("ace")?)
             .await
             .context("connecting to Postgres")?;
+        crate::database::verify_startup(&db, &["operator"]).await?;
         let Some(form) = ace_core::normal::normal_form(db.pool(), root).await? else {
             bail!("no root {root}");
         };

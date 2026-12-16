@@ -8,7 +8,8 @@ use sqlx::PgConnection;
 use sqlx::migrate::Migrate;
 use tokio::time::timeout;
 
-use super::{Db, DbError, MIGRATOR, latest_migration};
+use super::compatibility::Compatibility;
+use super::{Db, DbError, MIGRATOR};
 use crate::{cache, queue};
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -16,6 +17,7 @@ use crate::{cache, queue};
 pub enum State {
     Empty,
     Upgrade,
+    Ahead,
     Invalid,
     Maintenance,
     Ready,
@@ -38,6 +40,7 @@ struct Applied {
 
 #[derive(Debug, Serialize)]
 pub struct Status {
+    compatibility: Compatibility,
     target: i64,
     applied: Vec<Applied>,
     pending: Vec<Migration>,
@@ -61,10 +64,33 @@ impl Status {
             .find_map(|a| a.issue.map(|issue| (a.version, issue)))
     }
 
+    /// A readable history can still have pending migrations. Check every
+    /// component of the process against the same inspected snapshot.
+    pub fn supports(&self, clients: &[&str]) -> bool {
+        !clients.is_empty()
+            && self.maintenance.is_empty()
+            && matches!(self.state, State::Ready | State::Upgrade | State::Ahead)
+            && clients
+                .iter()
+                .all(|name| self.compatibility.supports(name, self.last_version()))
+    }
+
+    pub fn require_clients(self, clients: &[&str]) -> Result<(), DbError> {
+        if self.supports(clients) {
+            return Ok(());
+        }
+        tracing::error!(?clients, "database client compatibility check failed");
+        self.not_ready()
+    }
+
     pub fn require_ready(self) -> Result<(), DbError> {
         if self.state == State::Ready {
             return Ok(());
         }
+        self.not_ready()
+    }
+
+    fn not_ready(self) -> Result<(), DbError> {
         tracing::error!(
             state = ?self.state,
             target = self.target,
@@ -101,6 +127,13 @@ impl std::fmt::Display for Status {
 impl Db {
     /// Check history and maintenance in one read-only snapshot.
     pub async fn schema_status(&self) -> Result<Status, DbError> {
+        self.inspect_build(Compatibility::build()).await
+    }
+
+    pub(super) async fn inspect_build(
+        &self,
+        compatibility: Compatibility,
+    ) -> Result<Status, DbError> {
         timeout(Duration::from_secs(75), async {
             let mut tx = self.begin().await?;
             sqlx::raw_sql(
@@ -109,7 +142,7 @@ impl Db {
             )
             .execute(tx.conn())
             .await?;
-            let status = inspect(tx.conn()).await?;
+            let status = inspect(tx.conn(), compatibility).await?;
             tx.commit().await?;
             Ok(status)
         })
@@ -135,8 +168,8 @@ impl Db {
             // Bounded by the session's five-second lock_timeout and the outer timeout.
             conn.lock().await?;
             stage = "history";
-            let before = inspect(&mut conn).await?;
-            if before.state == State::Invalid {
+            let before = inspect(&mut conn, Compatibility::build()).await?;
+            if matches!(before.state, State::Invalid | State::Ahead) {
                 return before.require_ready();
             }
             stage = "queue_indexes";
@@ -157,7 +190,9 @@ impl Db {
             stage = "task_depth";
             queue::ensure_task_depth(&mut conn).await?;
             stage = "readiness";
-            inspect(&mut conn).await?.require_ready()
+            inspect(&mut conn, Compatibility::build())
+                .await?
+                .require_ready()
         })
         .await
         .unwrap_or_else(|_| Err(timed_out("migration")));
@@ -214,7 +249,7 @@ impl QueueIndex {
     }
 }
 
-async fn inspect(conn: &mut PgConnection) -> Result<Status, DbError> {
+async fn inspect(conn: &mut PgConnection, compatibility: Compatibility) -> Result<Status, DbError> {
     // The table may not exist on the target, even when it exists at build time.
     let (exists, initialized): (bool, bool) = sqlx::query_as(
         "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL,
@@ -227,7 +262,7 @@ async fn inspect(conn: &mut PgConnection) -> Result<Status, DbError> {
             "SELECT version, checksum, success FROM public._sqlx_migrations
                         ORDER BY version LIMIT $1",
         )
-        .bind(latest_migration() + 1)
+        .bind(compatibility.checksums().len() as i64 + 1)
         .fetch_all(&mut *conn)
         .await?
     } else {
@@ -236,25 +271,27 @@ async fn inspect(conn: &mut PgConnection) -> Result<Status, DbError> {
     let mut applied = Vec::new();
     let mut invalid = rows.is_empty() && initialized;
     for (version, checksum, success) in rows {
-        let expected = MIGRATOR.iter().find(|m| m.version == version);
+        let expected = compatibility.checksums().get(&version);
+        let checksum = hex::encode(checksum);
         let issue = match expected {
             None => Some("unknown"),
             Some(_) if !success => Some("failed"),
-            Some(m) if m.checksum.as_ref() != checksum.as_slice() => Some("checksum"),
+            Some(m) if m != &checksum => Some("checksum"),
             Some(_) if version != applied.len() as i64 + 1 => Some("gap"),
             Some(_) => None,
         };
         invalid |= issue.is_some();
         applied.push(Applied {
             version,
-            checksum: hex::encode(checksum),
+            checksum,
             success,
-            expected: expected.map(|m| hex::encode(&m.checksum)),
+            expected: expected.cloned(),
             issue,
         });
     }
     let pending: Vec<_> = MIGRATOR
         .iter()
+        .take_while(|m| m.version <= compatibility.target())
         .filter(|m| !applied.iter().any(|a| a.version == m.version && a.success))
         .map(|m| Migration {
             version: m.version,
@@ -298,6 +335,11 @@ async fn inspect(conn: &mut PgConnection) -> Result<Status, DbError> {
         State::Invalid
     } else if applied.is_empty() {
         State::Empty
+    } else if applied
+        .last()
+        .is_some_and(|row| row.version > compatibility.target())
+    {
+        State::Ahead
     } else if !pending.is_empty() {
         State::Upgrade
     } else if !maintenance.is_empty() {
@@ -306,7 +348,8 @@ async fn inspect(conn: &mut PgConnection) -> Result<Status, DbError> {
         State::Ready
     };
     Ok(Status {
-        target: latest_migration(),
+        target: compatibility.target(),
+        compatibility,
         applied,
         pending,
         maintenance,

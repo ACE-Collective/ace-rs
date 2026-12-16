@@ -997,6 +997,7 @@ async fn prepare_scheduler(app: &App) -> anyhow::Result<crate::scheduler::Schedu
     let db = Db::connect(&db_config)
         .await
         .context("connecting to Postgres")?;
+    crate::database::verify_startup(&db, &["scheduler"]).await?;
     let bucket = crate::cli::submitting_bucket(&db, "ace-rs-scheduler-cache").await?;
     let service = crate::cli::submitting_service(app, &overlay, db.clone())?;
     Ok(

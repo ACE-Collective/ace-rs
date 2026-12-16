@@ -64,7 +64,7 @@ pub fn run(command: RemediationCommand) -> Result<ExitCode> {
                 let db = Db::connect(&db_config)
                     .await
                     .context("connecting to Postgres")?;
-                crate::database::startup(&db, true).await?;
+                crate::database::operator_startup(&db).await?;
                 backfill_coverage(&db, batch_size).await
             })?;
             println!("{report}");

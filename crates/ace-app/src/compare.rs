@@ -1252,10 +1252,12 @@ pub fn run(app: &App, args: CompareArgs) -> Result<ExitCode> {
         .build()
         .context("starting the runtime")?;
     runtime.block_on(async {
+        let db = Db::connect(&DbConfig::from_env("ace")?)
+            .await
+            .context("connecting to Postgres")?;
+        crate::database::verify_startup(&db, &["operator"]).await?;
         let stack = Stack {
-            db: Db::connect(&DbConfig::from_env("ace")?)
-                .await
-                .context("connecting to Postgres")?,
+            db,
             // the API is a service of this stack, whatever proxy the Docker client gave containers
             client: reqwest::Client::builder()
                 .no_proxy()

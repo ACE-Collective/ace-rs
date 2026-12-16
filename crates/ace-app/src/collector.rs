@@ -944,6 +944,7 @@ pub(crate) async fn prepare_collector(
     let db = Db::connect(&db_config)
         .await
         .context("connecting to Postgres")?;
+    crate::database::verify_startup(&db, &["collectors"]).await?;
     let bucket =
         crate::cli::submitting_bucket(&db, &format!("ace-rs-collect-{name}-cache")).await?;
     let service = crate::cli::submitting_service(app, &overlay, db)?;

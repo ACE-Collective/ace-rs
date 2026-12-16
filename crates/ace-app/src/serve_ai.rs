@@ -126,7 +126,8 @@ async fn serve(app: &App) -> Result<ExitCode> {
     let db = Db::connect(&DbConfig::from_env("ace-ai")?)
         .await
         .context("connecting to Postgres")?;
-    crate::database::startup(&db, false).await?;
+    crate::database::auto()?;
+    crate::database::verify_startup(&db, &["ai"]).await?;
     let role = ace_service::ai::role::role_privileges(&db)
         .await
         .context("reading what the database role can do")?;

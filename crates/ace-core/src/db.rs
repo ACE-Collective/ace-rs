@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use crate::notify::Notifications;
 
+pub mod compatibility;
 pub mod schema;
 
 /// The migrations in `crates/ace-core/migrations`, built into the binary.

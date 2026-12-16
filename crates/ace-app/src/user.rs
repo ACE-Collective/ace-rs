@@ -62,7 +62,7 @@ async fn service(app: &App) -> Result<Service> {
     let db = Db::connect(&DbConfig::from_env("ace")?)
         .await
         .context("connecting to Postgres")?;
-    crate::database::startup(&db, true).await?;
+    crate::database::operator_startup(&db).await?;
     // This makes no analysis, so no module matters to it.
     let orchestrator = Orchestrator::new(Catalog::new([]), app.modes());
     Ok(Service::new(db, orchestrator))

@@ -178,6 +178,7 @@ pub fn run(command: AlertAutomationCommand) -> Result<ExitCode> {
         let db = Db::connect(&DbConfig::from_env("ace")?)
             .await
             .context("connecting to Postgres")?;
+        crate::database::verify_startup(&db, &["operator"]).await?;
         // it reads the runs table alone, so the service needs no modules
         let service = Service::new(
             db,

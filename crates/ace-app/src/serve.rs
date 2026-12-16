@@ -109,6 +109,20 @@ impl ServeMode {
         }
     }
 
+    fn database_clients(self, scheduler: bool) -> Vec<&'static str> {
+        let mut clients = Vec::new();
+        if self.runs_core() {
+            clients.push("core");
+            if scheduler {
+                clients.push("scheduler");
+            }
+        }
+        if self.runs_web() {
+            clients.push("web");
+        }
+        clients
+    }
+
     pub fn runs_core(self) -> bool {
         matches!(self, ServeMode::All | ServeMode::Core)
     }
@@ -169,9 +183,10 @@ async fn serve(app: &App, mode: ServeMode) -> Result<ExitCode> {
     let db = Db::connect(&crate::cli::db_config(db_app, CORE_POOL)?)
         .await
         .context("connecting to Postgres")?;
+    let run_scheduler = scheduler_enabled().map_err(anyhow::Error::msg)?;
     let migrate = crate::database::auto()? && mode.runs_core();
     if !migrate {
-        crate::database::verify_startup(&db).await?;
+        crate::database::verify_startup(&db, &mode.database_clients(run_scheduler)).await?;
     }
     let cache_dir = std::env::var("ACE_RS_CACHE_DIR")
         .map(std::path::PathBuf::from)
@@ -215,7 +230,16 @@ async fn serve(app: &App, mode: ServeMode) -> Result<ExitCode> {
         wait_for_stop().await;
         stopping.cancel();
     });
-    serve_with(app, mode, db, bucket, api_listener, web_listener, stop).await
+    serve_with(
+        app,
+        mode,
+        db,
+        bucket,
+        (api_listener, web_listener),
+        run_scheduler,
+        stop,
+    )
+    .await
 }
 
 async fn serve_with(
@@ -223,8 +247,11 @@ async fn serve_with(
     mode: ServeMode,
     db: Db,
     bucket: Bucket,
-    api_listener: Option<tokio::net::TcpListener>,
-    web_listener: Option<tokio::net::TcpListener>,
+    (api_listener, web_listener): (
+        Option<tokio::net::TcpListener>,
+        Option<tokio::net::TcpListener>,
+    ),
+    run_scheduler: bool,
     stop: CancellationToken,
 ) -> Result<ExitCode> {
     // the email archive's key stays in this process: workers ask the core to seal and open
@@ -550,7 +577,6 @@ async fn serve_with(
             })
         })
         .transpose()?;
-    let run_scheduler = scheduler_enabled().map_err(anyhow::Error::msg)?;
     let scheduler = if mode.runs_core() && run_scheduler {
         Some(
             crate::scheduler::Scheduler::new(
@@ -1211,8 +1237,8 @@ mod tests {
                 ServeMode::Core,
                 db,
                 bucket,
-                Some(api_listener),
-                None,
+                (Some(api_listener), None),
+                true,
                 stopping,
             )
             .await
@@ -1285,8 +1311,8 @@ mod tests {
                 ServeMode::Web,
                 db,
                 bucket,
-                None,
-                Some(web_listener),
+                (None, Some(web_listener)),
+                false,
                 stopping,
             )
             .await
@@ -1413,8 +1439,8 @@ mod tests {
                 ServeMode::Web,
                 db,
                 bucket,
-                None,
-                Some(web_listener),
+                (None, Some(web_listener)),
+                false,
                 stopping,
             )
             .await
@@ -1514,6 +1540,21 @@ mod tests {
             !logs.contains("didn't stop within"),
             "web_server stalled on shutdown:\n{logs}"
         );
+    }
+
+    #[test]
+    fn every_active_database_client_must_support_the_schema() {
+        assert_eq!(
+            ServeMode::Core.database_clients(true),
+            ["core", "scheduler"]
+        );
+        assert_eq!(ServeMode::Core.database_clients(false), ["core"]);
+        assert_eq!(
+            ServeMode::All.database_clients(true),
+            ["core", "scheduler", "web"]
+        );
+        assert_eq!(ServeMode::All.database_clients(false), ["core", "web"]);
+        assert_eq!(ServeMode::Web.database_clients(true), ["web"]);
     }
 
     #[test]

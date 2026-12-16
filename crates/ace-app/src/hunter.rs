@@ -1568,6 +1568,7 @@ pub(crate) async fn prepare_runtime(
     let db = Db::connect(&db_config)
         .await
         .context("connecting to Postgres")?;
+    crate::database::verify_startup(&db, &["hunts"]).await?;
     let bucket = crate::cli::submitting_bucket(&db, "ace-rs-hunter-cache").await?;
     let service = crate::cli::submitting_service(app, &overlay, db)?;
     let actor = ace_service::Actor::Internal {
