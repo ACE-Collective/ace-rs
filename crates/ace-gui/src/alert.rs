@@ -126,8 +126,9 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 use ace_service::{
-    Actor, AlertObservable, AlertTree, AlertWatch, CACHE_WRITE, CacheInvalidation, ModuleResult,
-    ObservableComment, RequestParts, ServiceError, Transport, observable_display_value,
+    Actor, Addition, AlertObservable, AlertResultTree, AlertTree, AlertWatch, CACHE_WRITE,
+    CacheInvalidation, ModuleResult, ObservableComment, RequestParts, ServiceError, Transport,
+    observable_display_value,
 };
 use askama::Template;
 use axum::body::Bytes;
@@ -436,10 +437,43 @@ pub fn tree_view(
     tree_view_in(tree, comments, actions, TreeMode::Full)
 }
 
+/// Borrowed tree fields shared by `AlertTree` and `AlertResultTree` for drawing the tree and
+/// building result pages without duplicating walk logic.
+#[derive(Clone, Copy)]
+struct TreeSnapshot<'a> {
+    alert_id: Uuid,
+    observables: &'a [AlertObservable],
+    top: &'a [i64],
+    additions: &'a [Addition],
+    truncated: bool,
+}
+
+impl<'a> TreeSnapshot<'a> {
+    fn from_alert_tree(tree: &'a AlertTree) -> Self {
+        Self {
+            alert_id: tree.alert.summary.id,
+            observables: &tree.observables,
+            top: &tree.top,
+            additions: &tree.additions,
+            truncated: tree.truncated,
+        }
+    }
+
+    fn from_result_tree(tree: &'a AlertResultTree) -> Self {
+        Self {
+            alert_id: tree.alert_id,
+            observables: &tree.observables,
+            top: &tree.top,
+            additions: &tree.additions,
+            truncated: tree.truncated,
+        }
+    }
+}
+
 /// The observables and results of the branches that carry a detection: each observable with one, each
 /// result of the module that raised one on its observable, and every result and observable on a way
 /// down to them from the top. Empty sets when no observable carries one.
-fn detection_branches(tree: &AlertTree) -> (HashSet<i64>, HashSet<i64>) {
+fn detection_branches(tree: TreeSnapshot<'_>) -> (HashSet<i64>, HashSet<i64>) {
     let mut owner_of: HashMap<i64, i64> = HashMap::new();
     let mut observables: HashSet<i64> = HashSet::new();
     let mut results: HashSet<i64> = HashSet::new();
@@ -464,7 +498,7 @@ fn detection_branches(tree: &AlertTree) -> (HashSet<i64>, HashSet<i64>) {
         }
     }
     let mut added_in: HashMap<i64, Vec<i64>> = HashMap::new();
-    for addition in &tree.additions {
+    for addition in tree.additions {
         added_in
             .entry(addition.observable)
             .or_default()
@@ -521,6 +555,24 @@ pub fn tree_view_drawn_with(
     mode: TreeMode,
     can_invalidate_cache: bool,
 ) -> TreeView {
+    draw_tree(
+        TreeSnapshot::from_alert_tree(tree),
+        comments,
+        actions,
+        icons,
+        mode,
+        can_invalidate_cache,
+    )
+}
+
+fn draw_tree(
+    tree: TreeSnapshot<'_>,
+    comments: &[ObservableComment],
+    actions: &ObservableActions,
+    icons: &crate::icons::PivotIcons,
+    mode: TreeMode,
+    can_invalidate_cache: bool,
+) -> TreeView {
     let (kept_observables, kept_results) = detection_branches(tree);
     let prunable = !kept_observables.is_empty();
     let keep = (mode == TreeMode::Detections && prunable).then_some(Keep {
@@ -532,7 +584,7 @@ pub fn tree_view_drawn_with(
     let mut added_by: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut added: HashSet<i64> = HashSet::new();
     let mut seen = HashSet::new();
-    for addition in &tree.additions {
+    for addition in tree.additions {
         let child = addition.observable;
         if by_id.get(&child).is_some_and(|o| !o.ignored) && seen.insert((addition.result, child)) {
             added_by.entry(addition.result).or_default().push(child);
@@ -568,7 +620,7 @@ pub fn tree_view_drawn_with(
     let total = shown().count();
     let full = keep.is_none();
     let context = Context {
-        alert: tree.alert.summary.id,
+        alert: tree.alert_id,
         actions,
         icons,
         by_id,
@@ -2308,9 +2360,13 @@ impl ResultPage {
         }
     }
 
-    /// The page of the result with this id in a tree, drawn with `views`, or None when the tree has no
-    /// such result.
-    pub fn new(layout: Layout, tree: &AlertTree, id: i64, views: &Views) -> Option<Self> {
+    fn from_snapshot(
+        layout: Layout,
+        tree: TreeSnapshot<'_>,
+        alert_title: &str,
+        id: i64,
+        views: &Views,
+    ) -> Option<Self> {
         let (observable, result) = tree.observables.iter().find_map(|observable| {
             observable
                 .results
@@ -2329,7 +2385,7 @@ impl ResultPage {
             .map(|added| {
                 let node = observable_node(added, false, Vec::new());
                 AddedObservable {
-                    path: format!("/alerts/{}?tree=full", tree.alert.summary.id),
+                    path: format!("/alerts/{}?tree=full", tree.alert_id),
                     anchor: node.anchor,
                     label: node.label,
                     value: node.value,
@@ -2338,13 +2394,15 @@ impl ResultPage {
             })
             .collect();
         let node = observable_node(observable, false, Vec::new());
-        let inspector_tree = layout.triage().then(|| inspection_tree(tree, None));
+        let inspector_tree = layout
+            .triage()
+            .then(|| inspection_tree_snapshot(tree, None));
         Some(ResultPage::build(
             layout,
             inspector_tree,
             ResultHeader {
-                alert_id: tree.alert.summary.id,
-                alert_title: tree.alert.summary.title.clone(),
+                alert_id: tree.alert_id,
+                alert_title: alert_title.to_owned(),
                 observable_label: node.label,
                 observable_value: node.value,
             },
@@ -2353,6 +2411,35 @@ impl ResultPage {
             added,
             false,
         ))
+    }
+
+    /// The page of the result with this id in a tree, drawn with `views`, or None when the tree has no
+    /// such result.
+    pub fn new(layout: Layout, tree: &AlertTree, id: i64, views: &Views) -> Option<Self> {
+        Self::from_snapshot(
+            layout,
+            TreeSnapshot::from_alert_tree(tree),
+            &tree.alert.summary.title,
+            id,
+            views,
+        )
+    }
+
+    /// The page of the result with this id in a scoped result tree (`Service::alert_result_tree`),
+    /// drawn with `views`, or None when the tree has no such result.
+    pub fn from_result_tree(
+        layout: Layout,
+        tree: &AlertResultTree,
+        id: i64,
+        views: &Views,
+    ) -> Option<Self> {
+        Self::from_snapshot(
+            layout,
+            TreeSnapshot::from_result_tree(tree),
+            &tree.alert_title,
+            id,
+            views,
+        )
     }
 
     /// The page of one result loaded without the alert's tree, drawn with `views`.
@@ -2412,7 +2499,18 @@ struct BranchPage {
 // Only the live alert page accepts the detection toggle. Keep scoped result
 // links on the same branch, even beyond the full tree's limit.
 fn inspection_tree(snapshot: &AlertTree, observable: Option<i64>) -> TreeView {
-    let mut tree = tree_view(snapshot, &[], &ObservableActions::empty());
+    inspection_tree_snapshot(TreeSnapshot::from_alert_tree(snapshot), observable)
+}
+
+fn inspection_tree_snapshot(snapshot: TreeSnapshot<'_>, observable: Option<i64>) -> TreeView {
+    let mut tree = draw_tree(
+        snapshot,
+        &[],
+        &ObservableActions::empty(),
+        &crate::icons::PivotIcons::builtin(),
+        TreeMode::Full,
+        false,
+    );
     tree.prunable = false;
     if let Some(observable) = observable {
         scope_results(&mut tree, observable);
@@ -2466,8 +2564,9 @@ struct MissingResult {
     id: Uuid,
 }
 
-/// `GET /alerts/{id}/results/{result}`. It reads under `alert:read`, scoped to the selected result
-/// when the workspace displays no tree, so a result is found only in an alert the viewer may read.
+/// `GET /alerts/{id}/results/{result}`. It reads under `alert:read`, loading only the selected
+/// result's `details` (plus the tree skeleton without unrelated `details` in Triage), so a result
+/// is found only in an alert the viewer may read.
 pub(crate) async fn result_page(
     State(gui): State<Gui>,
     viewer: SignedIn,
@@ -2528,14 +2627,18 @@ pub(crate) async fn result_page(
             })
         }
         None if layout.triage() => {
-            let tree = match gui.service.alert_tree(&viewer.actor, id).await {
+            let tree = match gui
+                .service
+                .alert_result_tree(&viewer.actor, id, result)
+                .await
+            {
                 Ok(tree) => tree,
                 Err(ServiceError::NotFound(_)) if layout.queue_navigation() => {
                     return missing(layout);
                 }
                 Err(error) => return Failure::from_service(error, &parts).into_response(),
             };
-            ResultPage::new(layout.clone(), &tree, result, &gui.views)
+            ResultPage::from_result_tree(layout.clone(), &tree, result, &gui.views)
         }
         observable => {
             let focused = match observable {

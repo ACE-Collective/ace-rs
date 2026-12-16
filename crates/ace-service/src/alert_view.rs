@@ -33,8 +33,8 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::alerts::{
-    Alert, AlertObservable, ModuleResult, alert_in, links, observable_display_label,
-    observable_display_value, observables_in,
+    Alert, AlertObservable, ModuleResult, ObservableLoad, ResultDetails, alert_in, links,
+    observable_display_label, observable_display_value, observables_in,
 };
 use crate::permission::ALERT_READ;
 use crate::{Service, ServiceError};
@@ -68,6 +68,26 @@ pub struct ResultAddition {
     pub label: String,
     pub value: String,
     pub tags: Vec<String>,
+}
+
+/// One result of an alert together with the alert's tree skeleton (`Service::alert_result_tree`),
+/// omitting unrelated result `details`, relationships, alert comments, SVS lookups, root counts,
+/// root detections, and origin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlertResultTree {
+    pub alert_id: Uuid,
+    pub alert_title: String,
+    /// Up to `MAX_TREE_OBSERVABLES` observables in the order they were added, each with its files,
+    /// file type, results (`details` populated only for the selected result and `{}` otherwise),
+    /// failed modules, and detections, without relationships.
+    pub observables: Vec<AlertObservable>,
+    /// The observables the submission or an analyst added, at the top of the tree, in id order.
+    pub top: Vec<i64>,
+    /// Which result added which observable, without those an observable modifier rule's `ignore`
+    /// took out.
+    pub additions: Vec<Addition>,
+    /// Whether the alert has more observables than `MAX_TREE_OBSERVABLES`.
+    pub truncated: bool,
 }
 
 /// One result of an alert with its alert title, observable display fields, and visible additions
@@ -294,8 +314,15 @@ impl Service {
             .read(actor, "alert_tree", &ALERT_READ, &|tx| {
                 Box::pin(async move {
                     let alert = alert_in(tx, id, comments).await?;
-                    let (observables, truncated) =
-                        observables_in(tx, id, None, MAX_TREE_OBSERVABLES, true).await?;
+                    let (observables, truncated) = observables_in(
+                        tx,
+                        id,
+                        None,
+                        MAX_TREE_OBSERVABLES,
+                        ObservableLoad::full(true),
+                        None,
+                    )
+                    .await?;
                     let additions = sqlx::query_as!(
                         Addition,
                         "SELECT result_id AS result, observable_id AS observable
@@ -363,7 +390,9 @@ impl Service {
                     let alert = alert_in(tx, id, false).await?;
                     // A keyset read can return the next observable if this one isn't in the alert.
                     let after = observable.saturating_sub(1);
-                    let (observables, _) = observables_in(tx, id, Some(after), 1, true).await?;
+                    let (observables, _) =
+                        observables_in(tx, id, Some(after), 1, ObservableLoad::full(true), None)
+                            .await?;
                     if observables.first().is_none_or(|o| o.id != observable) {
                         return Err(ServiceError::NotFound(format!(
                             "no observable {observable} in alert {id}"
@@ -475,6 +504,77 @@ impl Service {
                         },
                         added,
                         more_added,
+                    })
+                })
+            })
+            .await
+    }
+
+    /// One result of an alert together with the tree skeleton needed for an inspector tree, as one
+    /// snapshot. It needs `alert:read` and returns `NotFound` when the root isn't an alert, doesn't
+    /// hold the result, or the result's observable falls past `MAX_TREE_OBSERVABLES`.
+    pub async fn alert_result_tree(
+        &self,
+        actor: &crate::Actor,
+        id: Uuid,
+        result: i64,
+    ) -> Result<AlertResultTree, ServiceError> {
+        self.gate
+            .read(actor, "alert_result_tree", &ALERT_READ, &|tx| {
+                Box::pin(async move {
+                    let header = sqlx::query!(
+                        "SELECT rt.description AS alert_title, rt.created_at AS root_created_at
+                         FROM analysis.results r
+                         JOIN analysis.roots rt ON rt.id = r.root_id
+                         WHERE r.root_id = $1 AND r.id = $2 AND rt.alerted_at IS NOT NULL",
+                        id,
+                        result,
+                    )
+                    .fetch_optional(tx.conn())
+                    .await?;
+                    let Some(header) = header else {
+                        return Err(ServiceError::NotFound(format!(
+                            "no result {result} in alert {id}"
+                        )));
+                    };
+                    let mut top = Vec::new();
+                    let (observables, truncated) = observables_in(
+                        tx,
+                        id,
+                        None,
+                        MAX_TREE_OBSERVABLES,
+                        ObservableLoad {
+                            failed: true,
+                            relationships: false,
+                            details: ResultDetails::Only(result),
+                        },
+                        Some((header.root_created_at, &mut top)),
+                    )
+                    .await?;
+                    if !observables
+                        .iter()
+                        .any(|o| o.results.iter().any(|r| r.id == result))
+                    {
+                        return Err(ServiceError::NotFound(format!(
+                            "no result {result} in alert {id}"
+                        )));
+                    }
+                    let additions = sqlx::query_as!(
+                        Addition,
+                        "SELECT result_id AS result, observable_id AS observable
+                         FROM analysis.result_additions WHERE root_id = $1 AND NOT ignored
+                         ORDER BY id",
+                        id,
+                    )
+                    .fetch_all(tx.conn())
+                    .await?;
+                    Ok(AlertResultTree {
+                        alert_id: id,
+                        alert_title: header.alert_title,
+                        observables,
+                        top,
+                        additions,
+                        truncated,
                     })
                 })
             })
