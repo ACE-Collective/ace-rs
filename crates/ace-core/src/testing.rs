@@ -77,6 +77,15 @@ impl TestDb {
             .get_or_try_init(|| build_template(&config))
             .await?
             .clone();
+        Self::from_template(config, &template).await
+    }
+
+    /// A disposable database before the first migration.
+    pub async fn empty() -> Result<TestDb, DbError> {
+        Self::from_template(DbConfig::from_env("ace-core-test")?, "template0").await
+    }
+
+    async fn from_template(config: DbConfig, template: &str) -> Result<TestDb, DbError> {
         let name = format!(
             "{TEST_PREFIX}{}_{}_{}",
             unix_seconds(),

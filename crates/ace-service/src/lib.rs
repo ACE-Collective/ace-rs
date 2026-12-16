@@ -136,6 +136,7 @@ mod collection;
 mod commands;
 pub mod commonalities;
 mod crashes;
+pub mod database_roles;
 mod detection;
 mod detection_points;
 mod detection_verdicts;

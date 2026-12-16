@@ -166,6 +166,11 @@ impl RolePrivileges {
     /// What [`GRANTED`] gives that the role lacks: a role too small to serve the API.
     pub fn missing(&self) -> Vec<String> {
         let mut found = Vec::new();
+        for schema in SCHEMAS.iter().chain(&["public"]) {
+            if !self.schemas.contains(*schema) {
+                found.push(format!("USAGE on {schema}"));
+            }
+        }
         for (relation, privileges) in GRANTED {
             for privilege in *privileges {
                 if !self
@@ -299,7 +304,7 @@ pub async fn role_privileges_of(db: &Db, role: &str) -> Result<RolePrivileges, D
         "SELECT n.nspname || '.' || c.relname, p.privilege
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES',
-                                 'TRIGGER']) AS p(privilege)
+                                 'TRIGGER', 'MAINTAIN']) AS p(privilege)
          WHERE ",
         ours!(),
         " AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
@@ -341,8 +346,8 @@ pub async fn role_privileges_of(db: &Db, role: &str) -> Result<RolePrivileges, D
     })
 }
 
-/// The newest migration the database has applied, or None when the login can't read the migrations'
-/// table or it holds none.
+/// The highest successful migration, retained for callers that display a version.
+/// Services must use [`Db::schema_status`] to check readiness.
 pub async fn schema_version(db: &Db) -> Result<Option<i64>, DbError> {
     Ok(
         sqlx::query_scalar("SELECT max(version) FROM public._sqlx_migrations WHERE success")
