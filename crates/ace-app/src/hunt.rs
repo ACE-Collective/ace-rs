@@ -463,6 +463,7 @@ async fn submit(
     let db = Db::connect(&DbConfig::from_env("ace-hunt")?)
         .await
         .context("connecting to Postgres")?;
+    crate::database::verify_startup(&db, &["hunts"]).await?;
     let bucket = crate::cli::submitting_bucket(&db, "ace-rs-hunt-cache").await?;
     let service = crate::cli::submitting_service(app, overlay, db)?;
     let actor = ace_service::Actor::Internal {

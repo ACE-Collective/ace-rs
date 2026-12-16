@@ -559,6 +559,7 @@ async fn export(app: &App, name: &str, once: bool, force: bool) -> Result<ExitCo
     let db = Db::connect(&DbConfig::from_env(format!("ace-export-{name}"))?)
         .await
         .context("connecting to Postgres")?;
+    crate::database::verify_startup(&db, &["exports"]).await?;
     // the export reads the detections and its record, which need no module, mode or bucket
     let service = Service::new(
         db,

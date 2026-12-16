@@ -804,6 +804,7 @@ fn run_coverage(app: &crate::App, command: SvsCoverageCommand) -> Result<ExitCod
         let db = Db::connect(&DbConfig::from_env("ace")?)
             .await
             .context("connecting to Postgres")?;
+        crate::database::verify_startup(&db, &["operator"]).await?;
         if let SvsCoverageCommand::Status = command {
             print!("{}", coverage_status(&db).await?);
             return Ok(ExitCode::SUCCESS);
@@ -837,6 +838,7 @@ fn run_catalog(app: &crate::App, command: SvsCatalogCommand) -> Result<ExitCode>
         let db = Db::connect(&DbConfig::from_env("ace")?)
             .await
             .context("connecting to Postgres")?;
+        crate::database::verify_startup(&db, &["operator"]).await?;
         match command {
             SvsCatalogCommand::Status => {
                 print!("{}", catalog_status(&db, &config).await?);
@@ -884,6 +886,7 @@ pub fn run(app: &crate::App, command: SvsCommand) -> Result<ExitCode> {
         let db = Db::connect(&DbConfig::from_env("ace")?)
             .await
             .context("connecting to Postgres")?;
+        crate::database::verify_startup(&db, &["operator"]).await?;
         let dispositions = ace_service::Dispositions::configured(&overlay)
             .map_err(anyhow::Error::msg)
             .context("the overlay's disposition sections")?;

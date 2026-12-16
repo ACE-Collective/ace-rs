@@ -9,15 +9,17 @@ No GET, background refresh, API decision or automated action counts as an intera
 1. Apply [the database migrations](database-migrations.md) first. With automatic migration
    enabled, core startup adds the `workspace_metrics` schema and the scheduler's prune
    permission. An already running older web process can still read and write alerts.
-   Web checks migration history and maintenance on startup. Use a web build with the
-   same migrations as core when restarting it.
+   Web checks migration history and maintenance on startup. Check the web image's
+   [compatibility declaration](database-migrations.md#checking-an-image-before-rollout)
+   before restarting it. Verify the scheduler separately.
 2. If the web and scheduler roles lack inherited access, apply these grants as the owner
    after migration 0118. Migration 0119 adds a nullable timing column. Replace the role names
    with yours. The scheduler needs the grants even with collection off. Its `FOR UPDATE` locks
    require update access to one column.
 
    ```sql
-   GRANT USAGE ON SCHEMA workspace_metrics TO ace_web, ace_scheduler;
+   GRANT USAGE ON SCHEMA public, workspace_metrics TO ace_web, ace_scheduler;
+   GRANT SELECT (version, checksum, success) ON public._sqlx_migrations TO ace_web, ace_scheduler;
    GRANT INSERT, SELECT (dedupe) ON workspace_metrics.events TO ace_web;
    -- Workspace Analytics also needs the following columns.
    GRANT SELECT (analyst, review_id, recorded_at, expires_at, alert, alert_type,

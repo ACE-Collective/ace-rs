@@ -46,7 +46,14 @@ async fn db(cmd: &mut Command, args: &[&str], code: i32) -> Value {
         {
             assert!(stderr.contains(&format!("target={target}")), "{stderr}");
         }
-        for key in ["category", "sqlstate", "migration"] {
+        for key in [
+            "category",
+            "sqlstate",
+            "migration",
+            "client",
+            "client_position",
+            "reason",
+        ] {
             if !report[key].is_null() {
                 let value = report[key]
                     .as_str()
@@ -102,6 +109,10 @@ async fn upgrades_a_populated_schema_and_resumes_interrupted_maintenance() {
     let status = db(&mut ace(&test), &["status"], 0).await;
     assert_eq!(status["schema"]["state"], "upgrade");
     assert_eq!(status["schema"]["applied"][1]["version"], 2);
+    let refused = db(&mut ace(&test), &["verify", "--client", "web"], 1).await;
+    assert_eq!(refused["failed_stage"], "history");
+    assert_eq!(refused["reason"], "incompatible_schema");
+    assert_eq!(refused["client"], "web");
     assert_eq!(status["schema"]["pending"][0]["version"], 3);
     assert!(
         !status["schema"]["applied"][0]["checksum"]
@@ -198,6 +209,11 @@ async fn verify_mode_catches_unfinished_maintenance_before_any_caller_runs() {
         &["serve", "--mode", "web"],
         &["serve-ai"],
         &["user", "create-first", "alice"],
+        &[
+            "root",
+            "normal-form",
+            "00000000-0000-0000-0000-000000000000",
+        ],
         &["remediation", "backfill-coverage"],
     ] {
         let stderr = failed_start(&mut inspector(&test), args).await;
@@ -218,8 +234,35 @@ async fn verify_mode_catches_unfinished_maintenance_before_any_caller_runs() {
             "{args:?}: {stderr}"
         );
     }
+    let report = std::env::temp_dir().join(test.name());
+    for args in [
+        &["alert-automation", "list"][..],
+        &["svs", "coverage", "status"],
+        &["svs", "catalog", "status"],
+        &["svs", "yara", "prune", "--dry-run"],
+        &[
+            "compare",
+            "--samples",
+            "../../samples",
+            "--trees",
+            "../../tools/ace3/trees",
+            "--report",
+            report.to_str().unwrap(),
+            "--api",
+            "http://127.0.0.1:0",
+        ],
+    ] {
+        let stderr = failed_start(inspector(&test).env("ACE_RS_API_KEY", "test"), args).await;
+        assert!(
+            stderr.contains(r#"["operator"]"#) && stderr.contains("queue.tasks_pending_depth"),
+            "{args:?}: {stderr}"
+        );
+    }
+    std::fs::remove_dir(&report).unwrap();
     let refused = db(&mut inspector(&test), &["verify"], 1).await;
     assert_eq!(refused["failed_stage"], "maintenance");
+    assert_eq!(refused["client"], "core");
+    assert_eq!(refused["reason"], "unfinished_maintenance");
     assert_eq!(db(&mut ace(&test), &["status"], 0).await, before);
 
     let invalid = db(
@@ -369,6 +412,9 @@ async fn permissions_include_inheritance_and_strict_coverage() {
         GRANT USAGE ON SCHEMA public TO {prefix}_inspect;
         GRANT SELECT ON public._sqlx_migrations TO {prefix}_inspect;
         CREATE ROLE {prefix}_group;
+        GRANT SELECT(version,checksum,success) ON public._sqlx_migrations TO {prefix}_web;
+        GRANT SELECT(version,success) ON public._sqlx_migrations TO {prefix}_scheduler;
+        GRANT SELECT(checksum) ON public._sqlx_migrations TO {prefix}_group;
         CREATE ROLE {prefix}_reader;
         CREATE ROLE {prefix}_reports;
         GRANT {prefix}_reader TO {prefix}_reports;
@@ -426,6 +472,13 @@ async fn permissions_include_inheritance_and_strict_coverage() {
         .unwrap();
         db(&mut inspector(&child), &full, 0).await;
 
+        let mut incomplete = full.to_vec();
+        incomplete.extend(["--client", "scheduler"]);
+        let missing = db(&mut inspector(&child), &incomplete, 1).await;
+        assert_eq!(missing["failed_stage"], "coverage");
+        assert_eq!(missing["client"], "scheduler");
+        assert_eq!(missing["reason"], "missing_role");
+
         let ai = format!("{name}_ai");
         let start = || {
             let mut cmd = command(&child, |url| {
@@ -452,6 +505,30 @@ async fn permissions_include_inheritance_and_strict_coverage() {
             "MAINTAIN on analysis.roots",
         )
         .await;
+        for service in ["scheduler", "collectors", "hunts", "core"] {
+            violation(
+                &child,
+                &format!("{service}={name}_scheduler"),
+                "missing",
+                "SELECT on public._sqlx_migrations.checksum",
+            )
+            .await;
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT {name}_group TO {name}_scheduler;
+             GRANT USAGE ON SCHEMA public TO ace_rs_ai, {name}_web;
+             REVOKE USAGE ON SCHEMA public FROM PUBLIC"
+        )))
+        .execute(child.db().pool())
+        .await
+        .unwrap();
+        violation(&child, &cleanup, "missing", "USAGE on public").await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "GRANT USAGE ON SCHEMA public TO {name}_group"
+        )))
+        .execute(child.db().pool())
+        .await
+        .unwrap();
         let mixed = [
             "verify",
             "--role",
@@ -470,24 +547,26 @@ async fn permissions_include_inheritance_and_strict_coverage() {
             assert_eq!(partial["roles"][service]["coverage"], "partial");
             assert_eq!(
                 partial["roles"][service]["checks"],
-                serde_json::json!(["workspace_metrics"])
+                serde_json::json!(["workspace_metrics", "migration_history"])
             );
         }
         for service in ["core", "collectors", "hunts"] {
-            assert_eq!(partial["roles"][service]["coverage"], "unchecked");
-            assert_eq!(partial["roles"][service]["checks"], serde_json::json!([]));
+            assert_eq!(partial["roles"][service]["coverage"], "partial");
+            assert_eq!(
+                partial["roles"][service]["checks"],
+                serde_json::json!(["migration_history"])
+            );
         }
         for mapping in [web.as_str(), "core=ace_rs_ai"] {
             let strict = ["verify", "--role", mapping, "--require-complete"];
-            assert_eq!(
-                db(&mut inspector(&child), &strict, 1).await["failed_stage"],
-                "coverage"
-            );
+            let denied = db(&mut inspector(&child), &strict, 1).await;
+            assert_eq!(denied["failed_stage"], "coverage");
+            assert_eq!(denied["client"], mapping.split_once('=').unwrap().0);
+            assert_eq!(denied["reason"], "incomplete_policy");
         }
-        assert_eq!(
-            db(&mut inspector(&child), &["verify", "--require-complete"], 1).await["failed_stage"],
-            "coverage"
-        );
+        let empty = db(&mut inspector(&child), &["verify", "--require-complete"], 1).await;
+        assert_eq!(empty["failed_stage"], "coverage");
+        assert_eq!(empty["reason"], "empty_mapping");
 
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "
@@ -834,4 +913,93 @@ async fn populated_databases_require_intact_history() {
             assert_eq!(history().await, before, "{damage}: {action}");
         }
     }
+}
+
+#[tokio::test]
+async fn offline_compatibility_matches_live_reports() {
+    let mut offline = Command::new(env!("CARGO_BIN_EXE_ace"));
+    offline
+        .env_clear()
+        .kill_on_drop(true)
+        .env("ACE_RS_DATABASE_URL_SECRET", "file:/missing");
+    let contract = db(&mut offline, &["compatibility"], 0).await;
+    let target = latest_migration();
+    assert_eq!(contract["version"], 1);
+    assert_eq!(contract["target"], target);
+    for client in [
+        "core",
+        "web",
+        "ai",
+        "scheduler",
+        "collectors",
+        "hunts",
+        "exports",
+        "reporting",
+        "operator",
+    ] {
+        assert_eq!(
+            contract["clients"][client],
+            serde_json::json!([target]),
+            "{client}"
+        );
+    }
+    let test = TestDb::new().await;
+    let unknown = db(
+        &mut inspector(&test),
+        &["verify", "--client", "web", "--client", "sensitive-row"],
+        1,
+    )
+    .await;
+    assert_eq!(unknown["failed_stage"], "compatibility");
+    assert_eq!(unknown["client_position"], 2);
+    assert_eq!(unknown["reason"], "unknown_client");
+    for args in [&["status"][..], &["verify", "--client", "web"]] {
+        let report = db(&mut inspector(&test), args, 0).await;
+        assert_eq!(report["schema"]["compatibility"], contract);
+        for row in report["schema"]["applied"].as_array().unwrap() {
+            assert_eq!(
+                contract["checksums"][row["version"].to_string()],
+                row["checksum"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unapproved_removal_blocks_restart_verification_and_migration() {
+    let test = TestDb::new().await;
+    let pool = test.db().pool();
+    let version = latest_migration() + 1;
+    let removal = "ALTER TABLE workspace_metrics.events DROP COLUMN timing";
+    sqlx::query(removal).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO public._sqlx_migrations
+            (version, description, success, checksum, execution_time)
+         VALUES ($1, 'remove timing', true, sha384(convert_to($2, 'UTF8')), 0)",
+    )
+    .bind(version)
+    .bind(removal)
+    .execute(pool)
+    .await
+    .unwrap();
+    for args in [
+        &["status"][..],
+        &["verify", "--client", "web"],
+        &["migrate"],
+    ] {
+        let report = db(&mut ace(&test), args, 1).await;
+        assert_eq!(report["failed_stage"], "history");
+        let last = report["schema"]["applied"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(last["version"], version);
+        assert_eq!(last["issue"], "unknown");
+    }
+    let stderr = failed_start(&mut inspector(&test), &["serve", "--mode", "web"]).await;
+    assert!(
+        stderr.contains(&format!("unknown at version {version}")),
+        "{stderr}"
+    );
 }

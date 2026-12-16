@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use ace_core::db::compatibility::{CLIENTS, Compatibility};
 use ace_core::db::schema::{State, Status};
 use ace_core::{Db, DbError};
 use ace_service::database_roles::{self, Check};
@@ -12,6 +13,11 @@ use serde::Serialize;
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Print this build's schema contract without opening a database.
+    Compatibility {
+        #[arg(long)]
+        json: bool,
+    },
     /// Apply all pending migrations and resume unfinished maintenance.
     Migrate {
         #[arg(long)]
@@ -26,6 +32,9 @@ pub enum Command {
     Verify {
         #[arg(long)]
         json: bool,
+        /// Check these clients and all mapped services. With neither option, check all clients.
+        #[arg(long)]
+        client: Vec<String>,
         /// Repeat for each service. See docs/database-migrations.md.
         #[arg(long, value_name = "SERVICE=ROLE")]
         role: Vec<String>,
@@ -43,18 +52,17 @@ pub fn auto() -> anyhow::Result<bool> {
     }
 }
 
-/// Web and AI always inspect, even when core migrates automatically.
-pub async fn startup(db: &Db, may_migrate: bool) -> anyhow::Result<()> {
-    if auto()? && may_migrate {
+pub async fn operator_startup(db: &Db) -> anyhow::Result<()> {
+    if auto()? {
         db.migrate().await?;
     } else {
-        verify_startup(db).await?;
+        verify_startup(db, &["operator"]).await?;
     }
     Ok(())
 }
 
-pub async fn verify_startup(db: &Db) -> anyhow::Result<()> {
-    db.schema_status().await?.require_ready()?;
+pub async fn verify_startup(db: &Db, clients: &[&str]) -> anyhow::Result<()> {
+    db.schema_status().await?.require_clients(clients)?;
     Ok(())
 }
 
@@ -62,6 +70,9 @@ pub async fn verify_startup(db: &Db) -> anyhow::Result<()> {
 struct Report {
     version: u8,
     failed_stage: Option<&'static str>,
+    client: Option<String>,
+    client_position: Option<usize>,
+    reason: Option<&'static str>,
     sqlstate: Option<String>,
     category: Option<&'static str>,
     migration: Option<i64>,
@@ -118,24 +129,50 @@ impl Report {
             .schema_status()
             .await
             .map_err(|error| self.failed("history", &error))?;
-        let stage = match schema.state {
-            State::Invalid => Some("history"),
-            _ if matches!(command, Command::Status { .. }) => None,
-            State::Maintenance => Some("maintenance"),
-            State::Empty | State::Upgrade => Some("history"),
-            State::Ready => None,
-        };
-        self.schema = Some(schema);
-        if let Some(stage) = stage {
-            return Err(stage);
+        let schema = self.schema.insert(schema);
+        if schema.state == State::Invalid {
+            return Err("history");
         }
         if let Command::Verify {
+            client,
             role,
             require_complete,
             ..
         } = command
         {
             let roles = mapping(&role)?;
+            if roles.keys().any(|name| !CLIENTS.contains(&name.as_str())) {
+                return Err("mapping");
+            }
+            let mut clients: Vec<_> = client
+                .iter()
+                .chain(roles.keys())
+                .map(String::as_str)
+                .collect();
+            if clients.is_empty() {
+                clients.extend_from_slice(CLIENTS);
+            }
+            for (position, name) in clients.into_iter().enumerate() {
+                if !CLIENTS.contains(&name) {
+                    // Mapped services were validated above. Keep unknown --client text out of logs.
+                    self.client_position = Some(position + 1);
+                    self.reason = Some("unknown_client");
+                    return Err("compatibility");
+                }
+                if schema.supports(&[name]) {
+                    continue;
+                }
+                self.client = Some(name.to_owned());
+                self.reason = Some(match schema.state {
+                    State::Maintenance => "unfinished_maintenance",
+                    _ => "incompatible_schema",
+                });
+                return Err(match schema.state {
+                    State::Empty | State::Upgrade => "history",
+                    State::Maintenance => "maintenance",
+                    _ => "compatibility",
+                });
+            }
             self.roles =
                 tokio::time::timeout(Duration::from_secs(75), database_roles::verify(&db, &roles))
                     .await
@@ -148,11 +185,27 @@ impl Report {
             if self.roles.values().any(|check| !check.passed()) {
                 return Err("privileges");
             }
-            if require_complete
-                && (self.roles.is_empty() || self.roles.values().any(|c| c.coverage != "complete"))
-            {
-                return Err("coverage");
+            if require_complete {
+                if let Some(name) = client
+                    .into_iter()
+                    .find(|name| !self.roles.contains_key(name))
+                {
+                    self.client = Some(name);
+                    self.reason = Some("missing_role");
+                    return Err("coverage");
+                }
+                if let Some((name, _)) = self.roles.iter().find(|(_, c)| c.coverage != "complete") {
+                    self.client = Some(name.clone());
+                    self.reason = Some("incomplete_policy");
+                    return Err("coverage");
+                }
+                if self.roles.is_empty() {
+                    self.reason = Some("empty_mapping");
+                    return Err("coverage");
+                }
             }
+        } else if matches!(command, Command::Migrate { .. }) && schema.state != State::Ready {
+            return Err("readiness");
         }
         Ok(())
     }
@@ -173,6 +226,10 @@ fn with_runtime(work: impl Future<Output = ExitCode>) -> ExitCode {
 }
 
 pub fn run(command: Command) -> ExitCode {
+    if matches!(command, Command::Compatibility { .. }) {
+        println!("{}", serde_json::json!(Compatibility::build()));
+        return ExitCode::SUCCESS;
+    }
     // Resolve secrets before entering Tokio. Neither driver messages nor the
     // credential source belong in release logs.
     let config = auto().and_then(|_| crate::cli::db_config("ace-db", 1));
@@ -180,6 +237,9 @@ pub fn run(command: Command) -> ExitCode {
         let mut report = Report {
             version: 1,
             failed_stage: None,
+            client: None,
+            client_position: None,
+            reason: None,
             sqlstate: None,
             category: None,
             migration: None,
@@ -196,6 +256,15 @@ pub fn run(command: Command) -> ExitCode {
         println!("{}", serde_json::json!(report));
         if let Some(stage) = report.failed_stage {
             eprint!("ace db failed at {stage}");
+            if let Some(reason) = report.reason {
+                eprint!(" reason={reason}");
+            }
+            if let Some(client) = report.client {
+                eprint!(" client={client}");
+            }
+            if let Some(position) = report.client_position {
+                eprint!(" client_position={position}");
+            }
             if let Some(category) = report.category {
                 eprint!(" category={category}");
             }
