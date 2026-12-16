@@ -1510,6 +1510,502 @@ async fn opening_one_result_in_classic_or_workbench_reads_only_its_details() {
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
 }
 
+/// Issue #240: opening an observable-scoped result URL (`?observable=N`) in Classic or Workbench
+/// reads only the selected result row and its visible additions without touching sibling TOASTed
+/// results, rejects mismatched `?observable=` values with 404, rewrites addition links to the
+/// observable branch path, preserves `focused_observable` on the cache-invalidation form, and
+/// keeps Triage on `Service::alert_branch`.
+#[tokio::test]
+async fn observable_scoped_result_page_without_tree_reads_only_selected_result() {
+    let test_db = TestDb::new().await;
+    let single_db = ace_core::Db::connect(&test_db.config().clone().max_connections(1))
+        .await
+        .expect("single-connection db");
+    let overlay = ace_sdk::Overlay::from_yaml(
+        "gui:\n  workspaces:\n    default: classic\n    enabled: [classic, workbench, triage]\n    \
+         trials:\n      workbench: {stage: stable}\n      triage: {stage: stable}\n",
+    )
+    .expect("workspace overlay");
+    let workspaces = ace_gui::workspace::Workspace::configured(
+        &overlay.gui.workspaces,
+        ace_gui::workspace::REGISTERED,
+    );
+    let orchestrator = Orchestrator::new(Catalog::new(vec![]), Modes::ace3());
+    let service = workspaces.configure(Service::new(single_db.clone(), orchestrator));
+    let gui = Gui::with_limits(service.clone(), Transport::Plain, LiveLimits::default())
+        .with_workspace(workspaces);
+    let (url, task) = serve_gui(&gui).await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client");
+    let stack = Stack {
+        test_db,
+        service,
+        gui,
+        url,
+        http,
+        task,
+    };
+
+    let reader = user(&stack, "alice").await;
+    grant_alert_read(&stack, &reader).await;
+    let operator = user(&stack, "carol").await;
+    grant_to(&stack, &operator, "alert", "read").await;
+    grant_to(&stack, &operator, "cache", "write").await;
+    let _nobody = user(&stack, "bob").await;
+
+    let alice_session = session_of(&stack, "alice").await;
+    let carol_session = session_of(&stack, "carol").await;
+    let bob_session = session_of(&stack, "bob").await;
+
+    let pool = single_db.pool();
+    let root = ace_core::tree::NewRoot {
+        description: "Observable-scoped <result> alert".to_owned(),
+        ..ace_core::tree::NewRoot::new("correlation")
+    };
+    let mut tx = single_db.begin().await.expect("begins");
+    ace_core::tree::create_root(&mut tx, &root)
+        .await
+        .expect("creates root");
+    tx.commit().await.expect("commits");
+    sqlx::query("UPDATE analysis.roots SET alerted_at = now() WHERE id = $1")
+        .bind(root.id)
+        .execute(pool)
+        .await
+        .expect("marks alerted");
+
+    let chosen_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, display_type)
+         VALUES ($1, 'fqdn', 'chosen.example.com', 'Target Domain')
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("chosen observable");
+
+    let chosen_details = serde_json::json!({
+        "aliaslist": [],
+        "all_resolutions": ["192.0.2.55"],
+        "ip_address": "192.0.2.55",
+        "mx": [],
+        "resolution_count": 1,
+        "status": "ok",
+        "wildcard_dns": false
+    });
+    let chosen_result: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.results
+             (root_id, observable_id, module, analysis_type, schema_version, summary, tags, details, cached_at)
+         VALUES ($1, $2, 'dns_analyzer', 'fqdn_analysis', 1, 'DNS lookup for chosen', ARRAY['resolved'], $3, now() - interval '10 minutes')
+         RETURNING id",
+    )
+    .bind(root.id)
+    .bind(chosen_obs)
+    .bind(&chosen_details)
+    .fetch_one(pool)
+    .await
+    .expect("chosen result");
+
+    let file_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, tags)
+         VALUES ($1, 'file', repeat('a', 64), ARRAY['payload'])
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("file observable");
+    sqlx::query(
+        "INSERT INTO analysis.files (root_id, observable_id, path, analyzed, depth)
+         VALUES ($1, $2, 'z_unselected.bin', false, 0),
+                ($1, $2, 'a_analyzed.bin', true, 1)",
+    )
+    .bind(root.id)
+    .bind(file_obs)
+    .execute(pool)
+    .await
+    .expect("file paths");
+
+    let ip_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, display_type, tags)
+         VALUES ($1, 'ip', '192.0.2.55', 'Source IP', ARRAY['external'])
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("ip observable");
+
+    let ignored_edge_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value)
+         VALUES ($1, 'fqdn', 'ignored-edge.example')
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("ignored edge observable");
+
+    let ignored_obs: i64 = sqlx::query_scalar(
+        "INSERT INTO analysis.observables (root_id, type, value, ignored)
+         VALUES ($1, 'fqdn', 'ignored-obs.example', true)
+         RETURNING id",
+    )
+    .bind(root.id)
+    .fetch_one(pool)
+    .await
+    .expect("ignored observable");
+
+    sqlx::query(
+        "INSERT INTO analysis.result_additions (root_id, result_id, observable_id, path, ignored)
+         VALUES ($1, $2, $3, 'first/copy.bin', false),
+                ($1, $2, $4, NULL, false),
+                ($1, $2, $3, 'second/copy.bin', false),
+                ($1, $2, $5, NULL, true),
+                ($1, $2, $6, NULL, false)",
+    )
+    .bind(root.id)
+    .bind(chosen_result)
+    .bind(file_obs)
+    .bind(ip_obs)
+    .bind(ignored_edge_obs)
+    .bind(ignored_obs)
+    .execute(pool)
+    .await
+    .expect("result additions");
+
+    // Sibling TOASTed incompressible results on the same observable so `alert_branch` reads extra
+    // result tuples and touches TOAST blocks when loading the observable's results.
+    let mut varied = String::with_capacity(8192);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for _ in 0..512 {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        use std::fmt::Write as _;
+        write!(varied, "{state:016x}").expect("writes hex");
+    }
+    let huge_details = serde_json::json!({ "blob": varied });
+    for i in 1..=3 {
+        sqlx::query(
+            "INSERT INTO analysis.results
+                 (root_id, observable_id, module, analysis_type, schema_version, summary, details)
+             VALUES ($1, $2, $3, 'site_heavy', 1, $4, $5)",
+        )
+        .bind(root.id)
+        .bind(chosen_obs)
+        .bind(format!("sibling_heavy_{i}"))
+        .bind(format!("Heavy sibling {i}"))
+        .bind(&huge_details)
+        .execute(pool)
+        .await
+        .expect("sibling heavy result");
+    }
+
+    sqlx::query(
+        "ANALYZE analysis.results, analysis.observables, analysis.result_additions, analysis.files",
+    )
+    .execute(pool)
+    .await
+    .expect("analyzes tables");
+
+    // Disable seqscan on this single pooled connection so the count reflects the index lookup the
+    // query permits rather than Postgres's small-table seqscan shortcut.
+    sqlx::query("SET enable_seqscan = off")
+        .execute(pool)
+        .await
+        .expect("disables seqscan");
+
+    let read_result_stats = || {
+        let pool = pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.expect("acquires");
+            sqlx::query("SELECT pg_stat_force_next_flush()")
+                .execute(&mut *conn)
+                .await
+                .expect("flushes stats");
+            sqlx::query("SELECT pg_stat_clear_snapshot()")
+                .execute(&mut *conn)
+                .await
+                .expect("clears snapshot");
+            let tuples: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(seq_tup_read, 0) + COALESCE(idx_tup_fetch, 0)
+                 FROM pg_stat_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'results'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads result tuple stats");
+            let toast_blks: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(toast_blks_read, 0) + COALESCE(toast_blks_hit, 0)
+                 FROM pg_statio_user_tables
+                 WHERE schemaname = 'analysis' AND relname = 'results'",
+            )
+            .fetch_one(&mut *conn)
+            .await
+            .expect("reads result toast stats");
+            (tuples, toast_blks)
+        }
+    };
+
+    let scoped_path = format!(
+        "/alerts/{}/results/{chosen_result}?observable={chosen_obs}",
+        root.id
+    );
+    let expected_file_link = format!(
+        r#"<li><a href="/alerts/{}/observables/{file_obs}#o{file_obs}"><b class="type">file</b> : a_analyzed.bin</a> <span class="tag">payload</span></li>"#,
+        root.id
+    );
+    let expected_ip_link = format!(
+        r#"<li><a href="/alerts/{}/observables/{ip_obs}#o{ip_obs}"><b class="type">Source IP (ip)</b> : 192.0.2.55</a> <span class="tag">external</span></li>"#,
+        root.id
+    );
+    let expected_hidden_obs =
+        format!(r#"<input type="hidden" name="observable" value="{chosen_obs}">"#);
+
+    // Classic with ?observable=N: 1 result tuple, 0 TOAST blocks, branch addition links, no tree.
+    let (tup_before, toast_before) = read_result_stats().await;
+    let classic = stack
+        .get(&scoped_path)
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("classic scoped response");
+    assert_eq!(classic.status(), StatusCode::OK);
+    let classic_html = classic.text().await.expect("classic html");
+    let (tup_after, toast_after) = read_result_stats().await;
+    assert_eq!(
+        tup_after - tup_before,
+        1,
+        "Classic ?observable=N result page should fetch only the chosen result row"
+    );
+    assert_eq!(
+        toast_after - toast_before,
+        0,
+        "Classic ?observable=N result page should not touch TOASTed sibling results"
+    );
+    assert_eq!(
+        attribute(&classic_html, "data-renderer").as_deref(),
+        Some("classic")
+    );
+    contains_all(
+        &classic_html,
+        &[
+            "<h1>Observable-scoped &#60;result&#62; alert</h1>",
+            "<b class=\"type\">Target Domain (fqdn)</b> : <span class=\"value\">chosen.example.com</span>",
+            "DNS lookup for chosen",
+            "<tr><th>ip_address</th><td>192.0.2.55</td></tr>",
+            &expected_file_link,
+            &expected_ip_link,
+        ],
+    );
+    assert!(!classic_html.contains("id=\"alert-tree\""));
+    assert!(!classic_html.contains("?tree=full#o"));
+    assert!(!classic_html.contains("ignored-edge.example"));
+    assert!(!classic_html.contains("ignored-obs.example"));
+    assert_eq!(classic_html.matches("a_analyzed.bin").count(), 1);
+    let file_pos = classic_html.find("a_analyzed.bin").expect("file addition");
+    let ip_pos = classic_html.find("Source IP (ip)").expect("ip addition");
+    assert!(file_pos < ip_pos, "file addition precedes ip addition");
+
+    // Cache-invalidation form preserves focused_observable in Classic and Workbench.
+    for suffix in [
+        "&cache_invalidated=1",
+        "&workspace=workbench&cache_invalidated=1",
+    ] {
+        let operator_html = stack
+            .get(&format!("{scoped_path}{suffix}"))
+            .header("cookie", cookie(&carol_session))
+            .send()
+            .await
+            .expect("operator response")
+            .text()
+            .await
+            .expect("operator html");
+        contains_all(
+            &operator_html,
+            &[
+                &format!(
+                    r#"action="/alerts/{}/results/{chosen_result}/invalidate-cache""#,
+                    root.id
+                ),
+                &expected_hidden_obs,
+                "Invalidate cache",
+                "Invalidated 1 cached entry",
+            ],
+        );
+    }
+
+    // Workbench with ?observable=N: 1 result tuple, 0 TOAST blocks, branch addition links, no tree.
+    let (tup_before, toast_before) = read_result_stats().await;
+    let workbench = stack
+        .get(&format!("{scoped_path}&workspace=workbench"))
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("workbench scoped response");
+    assert_eq!(workbench.status(), StatusCode::OK);
+    let workbench_html = workbench.text().await.expect("workbench html");
+    let (tup_after, toast_after) = read_result_stats().await;
+    assert_eq!(
+        tup_after - tup_before,
+        1,
+        "Workbench ?observable=N result page should fetch only the chosen result row"
+    );
+    assert_eq!(
+        toast_after - toast_before,
+        0,
+        "Workbench ?observable=N result page should not touch TOASTed sibling results"
+    );
+    assert_eq!(
+        attribute(&workbench_html, "data-renderer").as_deref(),
+        Some("workbench")
+    );
+    contains_all(
+        &workbench_html,
+        &[
+            "DNS lookup for chosen",
+            &expected_file_link,
+            &expected_ip_link,
+        ],
+    );
+    assert!(!workbench_html.contains("id=\"alert-tree\""));
+    assert!(!workbench_html.contains("?tree=full#o"));
+
+    // Mismatched, missing, or unparseable ?observable= and missing results return 404 without
+    // leaking result details in both Classic and Workbench.
+    for (url, expect_missing_page) in [
+        (
+            format!(
+                "/alerts/{}/results/{chosen_result}?observable={file_obs}",
+                root.id
+            ),
+            false,
+        ),
+        (
+            format!(
+                "/alerts/{}/results/{chosen_result}?observable={file_obs}&workspace=workbench",
+                root.id
+            ),
+            true,
+        ),
+        (
+            format!(
+                "/alerts/{}/results/{chosen_result}?observable=999999",
+                root.id
+            ),
+            false,
+        ),
+        (
+            format!(
+                "/alerts/{}/results/{chosen_result}?observable=999999&workspace=workbench",
+                root.id
+            ),
+            true,
+        ),
+        (
+            format!(
+                "/alerts/{}/results/{chosen_result}?observable=nope",
+                root.id
+            ),
+            false,
+        ),
+        (
+            format!(
+                "/alerts/{}/results/{chosen_result}?observable=nope&workspace=workbench",
+                root.id
+            ),
+            true,
+        ),
+        (
+            format!("/alerts/{}/results/999999?observable={chosen_obs}", root.id),
+            false,
+        ),
+        (
+            format!(
+                "/alerts/{}/results/999999?observable={chosen_obs}&workspace=workbench",
+                root.id
+            ),
+            true,
+        ),
+        (
+            format!(
+                "/alerts/{}/results/{chosen_result}?observable={file_obs}&workspace=triage",
+                root.id
+            ),
+            true,
+        ),
+    ] {
+        let resp = stack
+            .get(&url)
+            .header("cookie", cookie(&alice_session))
+            .send()
+            .await
+            .expect("missing response");
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{url}");
+        let body = resp.text().await.expect("404 body");
+        assert!(!body.contains("DNS lookup for chosen"), "{url}: {body}");
+        assert!(!body.contains("192.0.2.55"), "{url}: {body}");
+        if expect_missing_page {
+            assert!(
+                body.contains("result is no longer available"),
+                "{url}: {body}"
+            );
+        }
+    }
+
+    // Triage keeps Service::alert_branch and the inspector tree (reading all 4 results on the
+    // observable and their TOASTed details, confirming the instrumentation catches sibling reads).
+    let (tup_before, toast_before) = read_result_stats().await;
+    let triage = stack
+        .get(&format!("{scoped_path}&workspace=triage"))
+        .header("cookie", cookie(&alice_session))
+        .send()
+        .await
+        .expect("triage scoped response");
+    assert_eq!(triage.status(), StatusCode::OK);
+    let triage_html = triage.text().await.expect("triage html");
+    let (tup_after, toast_after) = read_result_stats().await;
+    assert_eq!(tup_after - tup_before, 4);
+    assert!(
+        toast_after - toast_before > 0,
+        "Triage ?observable=N should read sibling TOASTed results via alert_branch"
+    );
+    assert_eq!(
+        attribute(&triage_html, "data-renderer").as_deref(),
+        Some("triage")
+    );
+    contains_all(
+        &triage_html,
+        &[
+            "id=\"alert-tree\"",
+            "DNS lookup for chosen",
+            "Heavy sibling 1",
+            &scoped_path,
+            &expected_file_link,
+            &expected_ip_link,
+        ],
+    );
+
+    // Denied access returns 403 for both matching and mismatched ?observable= values.
+    for path in [
+        scoped_path.clone(),
+        format!(
+            "/alerts/{}/results/{chosen_result}?observable={file_obs}",
+            root.id
+        ),
+    ] {
+        let denied = stack
+            .get(&path)
+            .header("cookie", cookie(&bob_session))
+            .send()
+            .await
+            .expect("denied response");
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
 /// PLAN.md 7.4's three views draw hostile text escaped: the user's attributes and groups, the
 /// newly registered domain's fields, and the clicker's clicks, with a link that isn't HTTPS left out.
 /// A failed lookup or search is the result's error, which the result's page draws, escaped
