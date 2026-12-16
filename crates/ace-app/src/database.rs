@@ -70,6 +70,9 @@ pub async fn verify_startup(db: &Db, clients: &[&str]) -> anyhow::Result<()> {
 struct Report {
     version: u8,
     failed_stage: Option<&'static str>,
+    client: Option<String>,
+    client_position: Option<usize>,
+    reason: Option<&'static str>,
     sqlstate: Option<String>,
     category: Option<&'static str>,
     migration: Option<i64>,
@@ -149,7 +152,21 @@ impl Report {
             if clients.is_empty() {
                 clients.extend_from_slice(CLIENTS);
             }
-            if !schema.supports(&clients) {
+            for (position, name) in clients.into_iter().enumerate() {
+                if !CLIENTS.contains(&name) {
+                    // Mapped services were validated above. Keep unknown --client text out of logs.
+                    self.client_position = Some(position + 1);
+                    self.reason = Some("unknown_client");
+                    return Err("compatibility");
+                }
+                if schema.supports(&[name]) {
+                    continue;
+                }
+                self.client = Some(name.to_owned());
+                self.reason = Some(match schema.state {
+                    State::Maintenance => "unfinished_maintenance",
+                    _ => "incompatible_schema",
+                });
                 return Err(match schema.state {
                     State::Empty | State::Upgrade => "history",
                     State::Maintenance => "maintenance",
@@ -168,12 +185,24 @@ impl Report {
             if self.roles.values().any(|check| !check.passed()) {
                 return Err("privileges");
             }
-            if require_complete
-                && (self.roles.is_empty()
-                    || client.iter().any(|name| !self.roles.contains_key(name))
-                    || self.roles.values().any(|c| c.coverage != "complete"))
-            {
-                return Err("coverage");
+            if require_complete {
+                if let Some(name) = client
+                    .into_iter()
+                    .find(|name| !self.roles.contains_key(name))
+                {
+                    self.client = Some(name);
+                    self.reason = Some("missing_role");
+                    return Err("coverage");
+                }
+                if let Some((name, _)) = self.roles.iter().find(|(_, c)| c.coverage != "complete") {
+                    self.client = Some(name.clone());
+                    self.reason = Some("incomplete_policy");
+                    return Err("coverage");
+                }
+                if self.roles.is_empty() {
+                    self.reason = Some("empty_mapping");
+                    return Err("coverage");
+                }
             }
         } else if matches!(command, Command::Migrate { .. }) && schema.state != State::Ready {
             return Err("readiness");
@@ -208,6 +237,9 @@ pub fn run(command: Command) -> ExitCode {
         let mut report = Report {
             version: 1,
             failed_stage: None,
+            client: None,
+            client_position: None,
+            reason: None,
             sqlstate: None,
             category: None,
             migration: None,
@@ -224,6 +256,15 @@ pub fn run(command: Command) -> ExitCode {
         println!("{}", serde_json::json!(report));
         if let Some(stage) = report.failed_stage {
             eprint!("ace db failed at {stage}");
+            if let Some(reason) = report.reason {
+                eprint!(" reason={reason}");
+            }
+            if let Some(client) = report.client {
+                eprint!(" client={client}");
+            }
+            if let Some(position) = report.client_position {
+                eprint!(" client_position={position}");
+            }
             if let Some(category) = report.category {
                 eprint!(" category={category}");
             }

@@ -28,8 +28,43 @@ pub struct Compatibility(Declaration);
 struct Declaration {
     version: u8,
     target: i64,
+    #[serde(deserialize_with = "unique_map")]
     clients: BTreeMap<String, Vec<i64>>,
+    #[serde(deserialize_with = "unique_map")]
     checksums: BTreeMap<i64, String>,
+}
+
+// BTreeMap's default decoder would keep only the last value for a key.
+fn unique_map<'de, K, V, D>(decoder: D) -> Result<BTreeMap<K, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    K: Deserialize<'de> + Ord,
+    V: Deserialize<'de>,
+{
+    struct Unique<K, V>(std::marker::PhantomData<(K, V)>);
+
+    impl<'de, K: Deserialize<'de> + Ord, V: Deserialize<'de>> serde::de::Visitor<'de> for Unique<K, V> {
+        type Value = BTreeMap<K, V>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map with unique keys")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut entries: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut result = BTreeMap::new();
+            while let Some((key, value)) = entries.next_entry()? {
+                if result.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate declaration key"));
+                }
+            }
+            Ok(result)
+        }
+    }
+
+    decoder.deserialize_map(Unique(std::marker::PhantomData))
 }
 
 impl Compatibility {
@@ -141,11 +176,38 @@ mod tests {
         contract["version"] = 2.into();
         assert!(read(&contract).is_none());
         contract["version"] = 1.into();
-        contract["target"] = 119.into();
-        assert!(read(&contract).is_none());
-        contract["target"] = 118.into();
+        assert!(
+            Compatibility::for_release(Some(&serde_json::to_vec(&contract).unwrap()), Some(119))
+                .is_none()
+        );
         contract["checksums"]["1"] = "00".repeat(48).into();
         assert!(read(&contract).is_none());
+    }
+
+    #[test]
+    fn release_declarations_reject_duplicate_clients_and_checksums() {
+        let json = serde_json::to_string(&Compatibility::exact(119)).unwrap();
+        let clients = json.replace(r#""web":[119]"#, r#""web":[119],"web":[118,119]"#);
+        let checksums = json.replace(r#""1":"#, r#""1":"wrong","1":"#);
+        for duplicate in [clients, checksums] {
+            assert_ne!(duplicate, json);
+            assert!(Compatibility::for_release(Some(duplicate.as_bytes()), Some(119)).is_none());
+        }
+    }
+
+    #[test]
+    fn every_client_must_include_the_target_and_only_versions_with_checksums() {
+        let contract = Compatibility::exact(118);
+        for versions in [None, Some(vec![117]), Some(vec![118, 119])] {
+            let mut invalid = contract.clone();
+            if let Some(allowed) = versions {
+                invalid.0.clients.insert("web".into(), allowed);
+            } else {
+                invalid.0.clients.remove("web");
+            }
+            let json = serde_json::to_vec(&invalid).unwrap();
+            assert!(Compatibility::for_release(Some(&json), Some(118)).is_none());
+        }
     }
 
     #[tokio::test]
@@ -153,7 +215,8 @@ mod tests {
         let test = TestDb::empty().await.unwrap();
         let pool = test.db().pool();
         MIGRATOR.run_to(118, pool).await.unwrap();
-        let mut conn = pool.acquire().await.unwrap();
+        // Closing the session releases the advisory lock before the next repair.
+        let mut conn = pool.acquire().await.unwrap().detach();
         cache::ensure_partition_indexes(&mut conn).await.unwrap();
         queue::ensure_task_depth(&mut conn).await.unwrap();
         drop(conn);
@@ -165,6 +228,11 @@ mod tests {
             .0
             .checksums
             .insert(119, new.checksums()[&119].clone());
+
+        let declaration = serde_json::to_vec(&bridge).unwrap();
+        let bridge = Compatibility::for_release(Some(&declaration), Some(118)).unwrap();
+        assert!(bridge.supports("web", 119));
+        assert!(!bridge.supports("scheduler", 119));
 
         let old = Db::connect(test.config()).await.unwrap();
         old.inspect_build(bridge.clone())
@@ -196,6 +264,22 @@ mod tests {
         assert!(!live.supports(&["scheduler"]));
         assert!(!live.supports(&["web", "scheduler"]));
         live.require_clients(&["web"]).unwrap();
+        sqlx::query("DROP INDEX queue.tasks_pending_depth")
+            .execute(pool)
+            .await
+            .unwrap();
+        let unfinished = old.inspect_build(bridge.clone()).await.unwrap();
+        assert_eq!(unfinished.state, crate::db::schema::State::Ahead);
+        assert!(unfinished.require_clients(&["web"]).is_err());
+        queue::ensure_task_depth(&mut pool.acquire().await.unwrap().detach())
+            .await
+            .unwrap();
+        old.inspect_build(bridge.clone())
+            .await
+            .unwrap()
+            .require_clients(&["web"])
+            .unwrap();
+
         let new_db = Db::connect(test.config()).await.unwrap();
         new_db
             .inspect_build(new)

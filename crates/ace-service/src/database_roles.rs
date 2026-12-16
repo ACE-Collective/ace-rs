@@ -47,9 +47,31 @@ const REPORT_COLUMNS: &[&str] = &[
 struct Grant<'a> {
     service: &'a str,
     privilege: &'a str,
+    schema_name: &'a str,
     relation: &'a str,
     column_name: &'a str,
     forbidden: bool,
+}
+
+fn history_policy<'a>(service: &'a str, rules: &mut Vec<Grant<'a>>) {
+    rules.push(Grant {
+        service,
+        schema_name: "public",
+        privilege: "USAGE",
+        relation: "",
+        column_name: "",
+        forbidden: false,
+    });
+    for column_name in ["version", "checksum", "success"] {
+        rules.push(Grant {
+            service,
+            schema_name: "public",
+            privilege: "SELECT",
+            relation: "_sqlx_migrations",
+            column_name,
+            forbidden: false,
+        });
+    }
 }
 
 fn metrics_policy<'a>(service: &'a str, rules: &mut Vec<Grant<'a>>) {
@@ -57,6 +79,7 @@ fn metrics_policy<'a>(service: &'a str, rules: &mut Vec<Grant<'a>>) {
         for &column_name in columns {
             rules.push(Grant {
                 service,
+                schema_name: "workspace_metrics",
                 privilege,
                 relation,
                 column_name,
@@ -100,6 +123,7 @@ fn metrics_policy<'a>(service: &'a str, rules: &mut Vec<Grant<'a>>) {
                     if relation != "events" || privilege != "SELECT" {
                         rules.push(Grant {
                             service,
+                            schema_name: "workspace_metrics",
                             privilege,
                             relation,
                             column_name: "",
@@ -113,8 +137,8 @@ fn metrics_policy<'a>(service: &'a str, rules: &mut Vec<Grant<'a>>) {
     }
 }
 
-/// None means an unknown service or role. Check every mapping, including
-/// services whose policies are pending. Group the metrics checks in one query.
+/// None means an unknown service or role. Check history and metrics
+/// privileges for all mapped logins in one query.
 pub async fn verify(
     db: &Db,
     roles: &BTreeMap<String, String>,
@@ -124,11 +148,14 @@ pub async fn verify(
     for service in roles.keys() {
         let (coverage, policies): (_, &'static [&str]) = match service.as_str() {
             "ai" => ("complete", &["ai"]),
-            "web" | "scheduler" => ("partial", &["workspace_metrics"]),
+            "web" | "scheduler" => ("partial", &["workspace_metrics", "migration_history"]),
             "reporting" => ("complete", &["workspace_metrics"]),
-            "core" | "collectors" | "hunts" => ("unchecked", &[]),
+            "core" | "collectors" | "hunts" => ("partial", &["migration_history"]),
             _ => return Ok(None),
         };
+        if policies.contains(&"migration_history") {
+            history_policy(service, &mut rules);
+        }
         if policies.contains(&"workspace_metrics") {
             metrics_policy(service, &mut rules);
         }
@@ -147,11 +174,11 @@ pub async fn verify(
     // grants must be available without switching roles.
     let rows = sqlx::query!(
         r#"WITH rules AS (
-            SELECT * FROM jsonb_to_recordset($2) AS g(service text, privilege text,
+            SELECT * FROM jsonb_to_recordset($2) AS g(service text, privilege text, schema_name text,
                 relation text, column_name text, forbidden bool)
          )
          SELECT m.key AS "service!", r.oid IS NOT NULL AS "known!",
-                g.privilege || ' on workspace_metrics' ||
+                g.privilege || ' on ' || g.schema_name ||
                   CASE WHEN g.relation = '' THEN '' ELSE '.' || g.relation END ||
                   CASE WHEN g.column_name = '' THEN '' ELSE '.' || g.column_name END AS grant_name,
                 g.forbidden,
@@ -170,7 +197,7 @@ pub async fn verify(
          FROM jsonb_each_text($1) m
          LEFT JOIN pg_catalog.pg_roles r ON r.rolname::text=m.value
          LEFT JOIN rules g ON g.service=m.key
-         LEFT JOIN pg_catalog.pg_namespace n ON n.nspname='workspace_metrics'
+         LEFT JOIN pg_catalog.pg_namespace n ON n.nspname=g.schema_name
          LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=g.relation
          ORDER BY 1,3"#,
         sqlx::types::Json(roles) as _, sqlx::types::Json(rules) as _,
@@ -181,7 +208,7 @@ pub async fn verify(
         }
         let held = row
             .held
-            .ok_or_else(|| DbError::Decode("workspace metrics object missing".into()))?;
+            .ok_or_else(|| DbError::Decode("database policy object missing".into()))?;
         if let (Some(grant), Some(forbidden), Some(check)) =
             (row.grant_name, row.forbidden, checks.get_mut(&row.service))
             && held == forbidden

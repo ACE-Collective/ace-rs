@@ -2,7 +2,11 @@ use crate::common::*;
 
 /// The overlay that binds the site's ticket system to its hunt type's search and to a query source.
 fn ticket_hunt_overlay(url: &str) -> ace_sdk::Overlay {
-    ace_sdk::Overlay::from_yaml(&format!(
+    ace_sdk::Overlay::from_yaml(&ticket_hunt_yaml(url)).expect("an overlay")
+}
+
+fn ticket_hunt_yaml(url: &str) -> String {
+    format!(
         "\
 connections:
   tickets:
@@ -26,8 +30,7 @@ query_sources:
 secrets:
   ticket_token: env:ACE_RS_TEST_TICKET_TOKEN
 "
-    ))
-    .expect("an overlay")
+    )
 }
 
 /// The ticket system's answer to `url`, written in the shape its API documents.
@@ -47,6 +50,122 @@ fn hunter_config(signatures: &Path) -> ace_app::hunter::HunterConfig {
         "poll_seconds": 0.0,
     }))
     .expect("a hunter configuration")
+}
+
+#[tokio::test]
+async fn jobs_refuse_unfinished_database_maintenance() {
+    use ace_testkit::replay::{Answer, HttpReplay, Recording};
+    let test = TestDb::new().await;
+    sqlx::query("DROP INDEX queue.tasks_pending_depth")
+        .execute(test.db().pool())
+        .await
+        .unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let hunts = work.path().join("hunts");
+    std::fs::create_dir(&hunts).unwrap();
+    std::fs::write(hunts.join("tickets.yaml"), TICKET_HUNT).unwrap();
+    let config = work.path().join("hunter.json");
+    std::fs::write(
+        &config,
+        json!({
+            "signatures": work.path(), "rule_dirs": {"example_tickets": ["hunts"]},
+            "instance_type": "dev"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let tickets = "https://tickets.site.example";
+    // The query spans the ten minutes before noon UTC on November 21, 2026.
+    let replay = ticket_replay(
+        &format!("{tickets}/api/tickets/search?q=priority%3Ahigh%0Astate%3Aopen&queue=soc&from=1795261800000&to=1795262400000"),
+        r#"{"tickets":[{"id":"T-1","host":"ws-001","opened":"2026-11-21T11:55:00Z"}]}"#
+    ).await;
+    let overlay = work.path().join("overlay.yaml");
+    std::fs::write(
+        &overlay,
+        format!(
+            "{}  example_collector_token: env:TEST_TOKEN
+  example_export_token: env:TEST_TOKEN
+collectors:
+  example:
+    settings:
+      directory: .
+exports:
+  example_file:
+    enabled: true
+    settings:
+      path: detections.csv
+      export_list: [fqdn]
+",
+            ticket_hunt_yaml(&replay.local_url(tickets))
+        ),
+    )
+    .unwrap();
+
+    let runtime = "http://runtime.example";
+    let init = format!("{runtime}/2018-06-01/runtime/init/error");
+    let peer = HttpReplay::serve(Recording::new().add("POST", &init, Answer::new(202, "")))
+        .await
+        .unwrap();
+    for (args, client) in [
+        (&["collect", "example"][..], "collectors"),
+        (&["hunter"], "hunts"),
+        (
+            &[
+                "hunt",
+                "execute",
+                "example_tickets:high ticket",
+                "-s",
+                "11/21/2026:11:50:00",
+                "-e",
+                "11/21/2026:12:00:00",
+                "--submit-alerts-local",
+            ],
+            "hunts",
+        ),
+        (&["export", "example_file", "--once"], "exports"),
+        (&["lambda", "scheduler"], "scheduler"),
+    ] {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_example-ace"));
+        command
+            .env_clear()
+            .current_dir(work.path())
+            .kill_on_drop(true)
+            .args(args)
+            .env("ACE_RS_DATABASE_URL", database_url(test.name()))
+            .env("ACE_RS_OVERLAY", &overlay)
+            .env("ACE_RS_HUNTER", &config)
+            .env("ACE_RS_TEST_TICKET_TOKEN", "test")
+            .env("TEST_TOKEN", "test");
+        let code = if client == "scheduler" {
+            command.env("AWS_LAMBDA_RUNTIME_API", peer.local_url(runtime));
+            2
+        } else {
+            1
+        };
+        let out = tokio::time::timeout(Duration::from_secs(120), command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("[\"{client}\"]"))
+                && stderr.contains("queue.tasks_pending_depth"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert_eq!(peer.requested(), [init]);
+    let error: Value = serde_json::from_slice(&peer.requests()[0].body).unwrap();
+    assert!(
+        error["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("queue.tasks_pending_depth"),
+        "{error}"
+    );
+    assert!(!work.path().join("detections.csv").exists());
 }
 
 /// A site's hunt type runs through its own search (PLAN.md decision 40): `ace hunter` loads its hunts

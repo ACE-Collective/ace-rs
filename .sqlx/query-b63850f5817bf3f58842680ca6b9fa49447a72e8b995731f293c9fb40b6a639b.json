@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH rules AS (\n            SELECT * FROM jsonb_to_recordset($2) AS g(service text, privilege text, schema_name text,\n                relation text, column_name text, forbidden bool)\n         )\n         SELECT m.key AS \"service!\", r.oid IS NOT NULL AS \"known!\",\n                g.privilege || ' on ' || g.schema_name ||\n                  CASE WHEN g.relation = '' THEN '' ELSE '.' || g.relation END ||\n                  CASE WHEN g.column_name = '' THEN '' ELSE '.' || g.column_name END AS grant_name,\n                g.forbidden,\n                CASE WHEN r.oid IS NULL THEN NULL\n                     WHEN g.service IS NULL THEN true\n                     WHEN g.relation = '' THEN has_schema_privilege(r.oid,n.oid,g.privilege)\n                     WHEN g.column_name <> '' THEN has_column_privilege(r.oid,c.oid,g.column_name,g.privilege)\n                     WHEN g.forbidden THEN (\n                        SELECT bool_or(CASE WHEN g.privilege IN ('SELECT','INSERT','UPDATE','REFERENCES')\n                            THEN has_any_column_privilege(candidate.oid,c.oid,g.privilege)\n                            ELSE has_table_privilege(candidate.oid,c.oid,g.privilege) END)\n                        FROM pg_catalog.pg_roles candidate\n                        WHERE candidate.oid=r.oid OR pg_has_role(r.oid,candidate.oid,'SET')\n                     )\n                     ELSE has_table_privilege(r.oid,c.oid,g.privilege) END AS held\n         FROM jsonb_each_text($1) m\n         LEFT JOIN pg_catalog.pg_roles r ON r.rolname::text=m.value\n         LEFT JOIN rules g ON g.service=m.key\n         LEFT JOIN pg_catalog.pg_namespace n ON n.nspname=g.schema_name\n         LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=g.relation\n         ORDER BY 1,3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "service!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "known!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "grant_name",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "forbidden",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "held",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "b63850f5817bf3f58842680ca6b9fa49447a72e8b995731f293c9fb40b6a639b"
+}

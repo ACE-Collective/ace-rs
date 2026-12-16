@@ -61,7 +61,7 @@ ace-mod-splunk = { path = "../ace-mod-splunk" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 sqlx = { version = "0.9.0", default-features = false, features = ["json", "postgres", "runtime-tokio", "uuid"] }
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "process", "rt-multi-thread", "time"] }
 # The hunter's stop, in the hunt type tests (PLAN.md decision 40).
 tokio-util = "0.7.20"
 # A routed alert's time, in the alert routing test (PLAN.md 7.13).

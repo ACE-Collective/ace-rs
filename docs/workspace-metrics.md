@@ -18,7 +18,8 @@ No GET, background refresh, API decision or automated action counts as an intera
    require update access to one column.
 
    ```sql
-   GRANT USAGE ON SCHEMA workspace_metrics TO ace_web, ace_scheduler;
+   GRANT USAGE ON SCHEMA public, workspace_metrics TO ace_web, ace_scheduler;
+   GRANT SELECT (version, checksum, success) ON public._sqlx_migrations TO ace_web, ace_scheduler;
    GRANT INSERT, SELECT (dedupe) ON workspace_metrics.events TO ace_web;
    -- Workspace Analytics also needs the following columns.
    GRANT SELECT (analyst, review_id, recorded_at, expires_at, alert, alert_type,

@@ -138,15 +138,19 @@ dependency, update its policy and tests in the same change.
 | Service | Coverage | What ACE checks |
 | --- | --- | --- |
 | ai | complete | The AI API's startup policy checks required schema, table and column privileges and rejects access beyond its allow list, including `MAINTAIN`. |
-| web | partial | Workspace metrics ingestion and analytics. |
-| scheduler | partial | Workspace metrics cleanup, including row locks. |
+| web | partial | Migration history, workspace metrics ingestion and analytics. |
+| scheduler | partial | Migration history and workspace metrics cleanup, including row locks. |
 | reporting | complete | Read access to the workspace analytics columns, no access to the linkage table and no writes to events. |
-| core, collectors, hunts | unchecked | ACE checks that the role exists. These services have no grant policy yet. |
+| core, collectors, hunts | partial | Migration history. |
+
+For migration history, ACE checks `USAGE` on `public` and `SELECT` on the
+`version`, `checksum` and `success` columns of `public._sqlx_migrations`.
+The AI policy requires access to the whole table.
 
 A missing grant, forbidden access, an invalid mapping or an inspection error always
 fails verification. With no mappings the command checks only schema compatibility
 and maintenance.
-Pass `--require-complete` to fail on an empty mapping or any partial or unchecked
+Pass `--require-complete` to fail on an empty mapping or any partial
 service. In this mode every explicit `--client` needs a corresponding `--role`.
 Supply every service you deploy. Exports and operator commands have no role
 policy, so check their grants separately.
@@ -160,6 +164,9 @@ Version 1 uses these fields. Ignore additional fields and reject unknown version
 | --- | --- |
 | `version` | The document format, currently 1. |
 | `failed_stage` | Null on success. Otherwise the operation to investigate. |
+| `client` | First known client that failed schema or policy coverage checks. |
+| `client_position` | For an unknown client, the position of its `--client` option, counting from one. |
+| `reason` | `unknown_client`, `incompatible_schema`, `unfinished_maintenance`, `missing_role`, `incomplete_policy` or `empty_mapping` for these failures. Otherwise null. |
 | `category` | `configuration`, `io`, `timeout` or `database` for an execution error. Otherwise null. |
 | `migration` | The version of the SQL migration that failed, when available. |
 | `sqlstate` | The PostgreSQL error code when available, for example `55P03` for a lock timeout. |
