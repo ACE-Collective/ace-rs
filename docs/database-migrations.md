@@ -28,6 +28,11 @@ default. Web-only and AI servers never migrate. In `verify` mode all these entry
 require a ready schema. Only `ace db migrate` can upgrade it. The setting controls schema
 changes only. Normal operation can still write data.
 
+Core and combined startup check the bucket settings, cache and listeners before
+automatic migration. A later startup failure can still leave committed SQL.
+Set `ACE_RS_LOG=warn,ace_core::db::schema=info` to record the previous and
+target versions after an automatic upgrade.
+
 Try this in staging first. Inspect with the new image. Stop old writers and take a
 recoverable snapshot before applying pending changes. Run the migration separately,
 recheck grants and verify before starting the matching services. Give the owner
@@ -50,14 +55,15 @@ ace db verify --json --role ai=ace_ai_login --role web=ace_web \
   --role core=ace_core --role collectors=ace_collect --role hunts=ace_hunts
 ```
 
-ACE checks effective access, including inherited grants. It reads the catalogs and
-migration history without changing grants or reading analyst data. The build defines
-the policy. When a service gains a database dependency, update its policy and tests
-in the same change.
+ACE checks required grants through direct and inherited access. For forbidden
+reporting grants, ACE also checks each role the reporter can assume with `SET ROLE`.
+It reads the catalogs and migration history without changing grants or reading
+analyst data. The build defines the policy. When a service gains a database
+dependency, update its policy and tests in the same change.
 
 | Service | Coverage | What ACE checks |
 | --- | --- | --- |
-| ai | complete | The AI API's startup policy, including required schema usage, table and column privileges, and access beyond its allow list. |
+| ai | complete | The AI API's startup policy checks required schema, table and column privileges and rejects access beyond its allow list, including `MAINTAIN`. |
 | web | partial | Workspace metrics ingestion and analytics. |
 | scheduler | partial | Workspace metrics cleanup, including row locks. |
 | reporting | complete | Read access to the workspace analytics columns, no access to the linkage table and no writes to events. |
@@ -77,11 +83,13 @@ Version 1 uses these fields. Ignore additional fields and reject unknown version
 | --- | --- |
 | `version` | The document format, currently 1. |
 | `failed_stage` | Null on success. Otherwise the operation to investigate. |
+| `category` | `configuration`, `io`, `timeout` or `database` for an execution error. Otherwise null. |
+| `migration` | The version of the SQL migration that failed, when available. |
 | `sqlstate` | The PostgreSQL error code when available, for example `55P03` for a lock timeout. |
 | `schema` | Null if inspection did not finish. Otherwise the target migration number, state, applied history, pending migrations and maintenance. |
 | `schema.applied[]` | Each recorded version, its hex checksum, success flag, expected checksum or null for unknown versions, and issue or null. Issues are `unknown`, `failed`, `checksum` or `gap`. Inspection reads up to the build's target plus one row. |
 | `schema.pending[]` | Each version without a successful history row and its embedded hex checksum. |
-| `schema.maintenance[]` | Missing or invalid cache parent indexes and the task depth index. PostgreSQL marks the parent valid when every partition index is attached. ACE builds the task index after the backfill finishes. |
+| `schema.maintenance[]` | Missing or invalid queue sweep indexes, cache parent indexes and the task depth index. PostgreSQL marks the parent valid when every partition index is attached. ACE builds the task index after the backfill finishes. |
 | `roles` | An object keyed by service. Each result has `checks`, `coverage`, `missing` and `forbidden`. An empty object indicates that no role results are available. |
 
 Exit 0 means the requested operation succeeded. For `status` this includes `empty`,
@@ -90,7 +98,8 @@ verification. Invalid history fails all three commands. Exit 1 means a check or
 operation failed. Exit 2 means a usage error before the job ran, with no JSON.
 
 - For `configuration` or `connect`, check the mode and credential source. A connection
-  attempt has a 10-second limit. Schema inspection and privilege verification each
+  attempt has a 10-second limit. A blocking hostname lookup may take up to
+  five more seconds at shutdown. Schema inspection and privilege verification each
   have a 75-second client limit. Ordinary statements have a 60-second limit.
 - For `lock`, allow the other migration job to finish and retry. ACE waits up to five
   seconds for the database migration lock. It holds that lock through maintenance.
@@ -98,10 +107,15 @@ operation failed. Exit 2 means a usage error before the job ran, with no JSON.
   requires an exact prefix of this build's history. A database ahead of the image,
   missing a migration in the middle or containing a changed checksum needs a matching
   image or a restored database. Never edit applied SQL or tracking rows.
-- For `sql`, fix the cause and rerun the same job. A failed SQL migration rolls back
-  independently. For `cache_indexes`, `task_depth`, `maintenance` or `readiness`,
-  inspect and rerun migration to finish pending maintenance. A maintenance statement
-  may run for ten minutes. Concurrent index builds wait up to 30 seconds for locks.
+- For `sql`, fix the cause and rerun the same job. Transactional migrations roll
+  back on failure. Migration 0090 commits each batch of comment edits and skips
+  finished rows on retry. Concurrent index builds can leave an invalid index.
+  For `queue_indexes`, check for a name collision on another table. Under the
+  migration lock ACE rebuilds missing or invalid sweep indexes from 0103, 0104,
+  0105 and 0107, even if the migration already appears in the history.
+- For `cache_indexes`, `task_depth`, `maintenance` or `readiness`, inspect and
+  rerun migration to finish pending maintenance. A maintenance statement may
+  run for ten minutes. Concurrent index builds wait up to 30 seconds for locks.
   The migration job limits work under the lock to one hour. Restore a snapshot if
   the schema itself was damaged.
 - For `mapping`, check service names, duplicate mappings and role existence.

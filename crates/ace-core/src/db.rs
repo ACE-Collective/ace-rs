@@ -71,6 +71,8 @@ pub enum DbError {
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]
     Migrate(#[from] MigrateError),
+    #[error("schema is not ready ({0}). Run ace db status --json")]
+    NotReady(Box<schema::Status>),
     #[error("database migration failed at {stage}: {source}")]
     MigrationStage {
         stage: &'static str,
@@ -86,15 +88,41 @@ pub enum DbError {
 }
 
 impl DbError {
-    /// PostgreSQL's error code is safe to report even if the message contains row data.
-    pub fn sqlstate(&self) -> Option<String> {
-        let sql = match self {
+    fn driver_error(&self) -> Option<&sqlx::Error> {
+        Some(match self {
             Self::Sqlx(e)
             | Self::Migrate(MigrateError::Execute(e) | MigrateError::ExecuteMigration(e, _)) => e,
-            Self::MigrationStage { source, .. } => return source.sqlstate(),
+            Self::MigrationStage { source, .. } => return source.driver_error(),
             _ => return None,
-        };
-        sql.as_database_error()?
+        })
+    }
+
+    /// The release log must not contain a driver message, SQL or a row value.
+    pub fn category(&self) -> &'static str {
+        match self.driver_error() {
+            Some(sqlx::Error::PoolTimedOut) => "timeout",
+            Some(sqlx::Error::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut => {
+                "timeout"
+            }
+            Some(sqlx::Error::Io(_)) => "io",
+            Some(sqlx::Error::Configuration(_)) => "configuration",
+            _ if matches!(self.sqlstate().as_deref(), Some("55P03" | "57014")) => "timeout",
+            _ => "database",
+        }
+    }
+
+    pub fn failed_migration(&self) -> Option<i64> {
+        match self {
+            Self::Migrate(MigrateError::ExecuteMigration(_, version)) => Some(*version),
+            Self::MigrationStage { source, .. } => source.failed_migration(),
+            _ => None,
+        }
+    }
+
+    /// PostgreSQL's error code is safe to report even if the message contains row data.
+    pub fn sqlstate(&self) -> Option<String> {
+        self.driver_error()?
+            .as_database_error()?
             .code()
             .map(|code| code.into_owned())
     }

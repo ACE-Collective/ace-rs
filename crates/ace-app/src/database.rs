@@ -35,7 +35,7 @@ pub enum Command {
     },
 }
 
-fn auto() -> anyhow::Result<bool> {
+pub fn auto() -> anyhow::Result<bool> {
     match std::env::var("ACE_RS_MIGRATION_MODE").as_deref() {
         Ok("auto") | Err(std::env::VarError::NotPresent) => Ok(true),
         Ok("verify") => Ok(false),
@@ -48,14 +48,13 @@ pub async fn startup(db: &Db, may_migrate: bool) -> anyhow::Result<()> {
     if auto()? && may_migrate {
         db.migrate().await?;
     } else {
-        let status = db.schema_status().await?;
-        if status.state != State::Ready {
-            anyhow::bail!(
-                "schema is not ready ({:?}). Run ace db status --json",
-                status.state
-            );
-        }
+        verify_startup(db).await?;
     }
+    Ok(())
+}
+
+pub async fn verify_startup(db: &Db) -> anyhow::Result<()> {
+    db.schema_status().await?.require_ready()?;
     Ok(())
 }
 
@@ -64,6 +63,8 @@ struct Report {
     version: u8,
     failed_stage: Option<&'static str>,
     sqlstate: Option<String>,
+    category: Option<&'static str>,
+    migration: Option<i64>,
     schema: Option<Status>,
     roles: BTreeMap<String, Check>,
 }
@@ -87,6 +88,8 @@ fn mapping(args: &[String]) -> Result<BTreeMap<String, String>, Failure> {
 impl Report {
     fn failed(&mut self, stage: Failure, error: &DbError) -> Failure {
         self.sqlstate = error.sqlstate();
+        self.category = Some(error.category());
+        self.migration = error.failed_migration();
         stage
     }
 
@@ -100,11 +103,15 @@ impl Report {
             .map_err(|error| self.failed("connect", &error))?;
         if matches!(command, Command::Migrate { .. }) {
             db.migrate().await.map_err(|error| {
-                let stage = match error {
-                    DbError::MigrationStage { stage, .. } => stage,
-                    _ => "connect",
-                };
-                self.failed(stage, &error)
+                if let DbError::MigrationStage { stage, source } = error {
+                    if let DbError::NotReady(status) = *source {
+                        self.schema = Some(*status);
+                        return stage;
+                    }
+                    self.failed(stage, &source)
+                } else {
+                    self.failed("connect", &error)
+                }
             })?;
         }
         let schema = db
@@ -132,7 +139,10 @@ impl Report {
             self.roles =
                 tokio::time::timeout(Duration::from_secs(75), database_roles::verify(&db, &roles))
                     .await
-                    .map_err(|_| "privileges")?
+                    .map_err(|_| {
+                        self.category = Some("timeout");
+                        "privileges"
+                    })?
                     .map_err(|error| self.failed("privileges", &error))?
                     .ok_or("mapping")?;
             if self.roles.values().any(|check| !check.passed()) {
@@ -148,28 +158,86 @@ impl Report {
     }
 }
 
+fn with_runtime(work: impl Future<Output = ExitCode>) -> ExitCode {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!("ace db failed at runtime");
+        return ExitCode::from(2);
+    };
+    let code = runtime.block_on(work);
+    // The connection timeout can leave a DNS lookup on a blocking thread.
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    code
+}
+
 pub fn run(command: Command) -> ExitCode {
     // Resolve secrets before entering Tokio. Neither driver messages nor the
     // credential source belong in release logs.
     let config = auto().and_then(|_| crate::cli::db_config("ace-db", 1));
-    crate::pools::with_runtime(async {
+    with_runtime(async {
         let mut report = Report {
             version: 1,
             failed_stage: None,
             sqlstate: None,
+            category: None,
+            migration: None,
             schema: None,
             roles: BTreeMap::new(),
         };
         report.failed_stage = match config {
             Ok(config) => report.execute(command, config).await.err(),
-            Err(_) => Some("configuration"),
+            Err(_) => {
+                report.category = Some("configuration");
+                Some("configuration")
+            }
         };
         println!("{}", serde_json::json!(report));
         if let Some(stage) = report.failed_stage {
-            eprintln!("ace db failed at {stage}");
+            eprint!("ace db failed at {stage}");
+            if let Some(category) = report.category {
+                eprint!(" category={category}");
+            }
+            if let Some(code) = report.sqlstate {
+                eprint!(" sqlstate={code}");
+            }
+            if let Some(version) = report.migration {
+                eprint!(" migration={version}");
+            }
+            if let Some(status) = report.schema
+                && status.state != State::Ready
+            {
+                eprint!(" {status}");
+            }
+            eprintln!();
             ExitCode::FAILURE
         } else {
             ExitCode::SUCCESS
         }
     })
+}
+
+#[test]
+fn database_exit_does_not_wait_for_a_blocking_lookup() {
+    let (release, blocked) = std::sync::mpsc::channel();
+    let result = with_runtime(async move {
+        let (started, ready) = tokio::sync::oneshot::channel();
+        // A cancelled DNS lookup can still occupy a blocking thread.
+        let _lookup = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            // Hang guard: three times the runtime's five-second shutdown allowance.
+            let _result = blocked.recv_timeout(Duration::from_secs(15));
+        });
+        tokio::time::timeout(Duration::from_secs(30), ready)
+            .await
+            .unwrap()
+            .unwrap();
+        ExitCode::FAILURE
+    });
+    assert!(
+        release.send(()).is_ok(),
+        "lookup finished before the job returned"
+    );
+    assert_eq!(result, ExitCode::FAILURE);
 }

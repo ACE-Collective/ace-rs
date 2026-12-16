@@ -304,7 +304,7 @@ pub async fn role_privileges_of(db: &Db, role: &str) -> Result<RolePrivileges, D
         "SELECT n.nspname || '.' || c.relname, p.privilege
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
          CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES',
-                                 'TRIGGER']) AS p(privilege)
+                                 'TRIGGER', 'MAINTAIN']) AS p(privilege)
          WHERE ",
         ours!(),
         " AND c.relkind IN ('r', 'p', 'v', 'm', 'f')

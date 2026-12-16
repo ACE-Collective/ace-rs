@@ -143,20 +143,14 @@ pub async fn verify(
         );
     }
     // Join on catalog OIDs. The inspector need not have USAGE on any data schema.
-    #[derive(sqlx::FromRow)]
-    struct Decision {
-        service: String,
-        grant_name: Option<String>,
-        forbidden: Option<bool>,
-        held: Option<bool>,
-        known: bool,
-    }
-    let rows = sqlx::query_as::<_,Decision>(
-        "WITH rules AS (
+    // A reporter can SET ROLE even when a grant is not inherited. Required
+    // grants must be available without switching roles.
+    let rows = sqlx::query!(
+        r#"WITH rules AS (
             SELECT * FROM jsonb_to_recordset($2) AS g(service text, privilege text,
                 relation text, column_name text, forbidden bool)
          )
-         SELECT m.key AS service, r.oid IS NOT NULL AS known,
+         SELECT m.key AS "service!", r.oid IS NOT NULL AS "known!",
                 g.privilege || ' on workspace_metrics' ||
                   CASE WHEN g.relation = '' THEN '' ELSE '.' || g.relation END ||
                   CASE WHEN g.column_name = '' THEN '' ELSE '.' || g.column_name END AS grant_name,
@@ -165,16 +159,22 @@ pub async fn verify(
                      WHEN g.service IS NULL THEN true
                      WHEN g.relation = '' THEN has_schema_privilege(r.oid,n.oid,g.privilege)
                      WHEN g.column_name <> '' THEN has_column_privilege(r.oid,c.oid,g.column_name,g.privilege)
-                     WHEN g.forbidden AND g.privilege IN ('SELECT','INSERT','UPDATE','REFERENCES')
-                       THEN has_any_column_privilege(r.oid,c.oid,g.privilege)
+                     WHEN g.forbidden THEN (
+                        SELECT bool_or(CASE WHEN g.privilege IN ('SELECT','INSERT','UPDATE','REFERENCES')
+                            THEN has_any_column_privilege(candidate.oid,c.oid,g.privilege)
+                            ELSE has_table_privilege(candidate.oid,c.oid,g.privilege) END)
+                        FROM pg_catalog.pg_roles candidate
+                        WHERE candidate.oid=r.oid OR pg_has_role(r.oid,candidate.oid,'SET')
+                     )
                      ELSE has_table_privilege(r.oid,c.oid,g.privilege) END AS held
          FROM jsonb_each_text($1) m
          LEFT JOIN pg_catalog.pg_roles r ON r.rolname::text=m.value
          LEFT JOIN rules g ON g.service=m.key
          LEFT JOIN pg_catalog.pg_namespace n ON n.nspname='workspace_metrics'
          LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=g.relation
-         ORDER BY 1,3"
-    ).bind(sqlx::types::Json(roles)).bind(sqlx::types::Json(rules)).fetch_all(db.pool()).await?;
+         ORDER BY 1,3"#,
+        sqlx::types::Json(roles) as _, sqlx::types::Json(rules) as _,
+    ).fetch_all(db.pool()).await?;
     for row in rows {
         if !row.known {
             return Ok(None);

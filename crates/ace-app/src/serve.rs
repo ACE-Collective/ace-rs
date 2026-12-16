@@ -169,7 +169,10 @@ async fn serve(app: &App, mode: ServeMode) -> Result<ExitCode> {
     let db = Db::connect(&crate::cli::db_config(db_app, CORE_POOL)?)
         .await
         .context("connecting to Postgres")?;
-    crate::database::startup(&db, mode.runs_core()).await?;
+    let migrate = crate::database::auto()? && mode.runs_core();
+    if !migrate {
+        crate::database::verify_startup(&db).await?;
+    }
     let cache_dir = std::env::var("ACE_RS_CACHE_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("ace-rs-cache"));
@@ -202,6 +205,9 @@ async fn serve(app: &App, mode: ServeMode) -> Result<ExitCode> {
     } else {
         None
     };
+    if migrate {
+        db.migrate().await?;
+    }
     let stop = CancellationToken::new();
     let stopping = stop.clone();
     // Compose and Docker stop a container with SIGTERM, a terminal with SIGINT

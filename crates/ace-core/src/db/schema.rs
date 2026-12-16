@@ -42,7 +42,60 @@ pub struct Status {
     applied: Vec<Applied>,
     pending: Vec<Migration>,
     maintenance: Vec<String>,
+    #[serde(skip)]
+    queue_indexes: Vec<QueueIndex>,
     pub state: State,
+}
+
+impl Status {
+    fn last_version(&self) -> i64 {
+        self.applied
+            .iter()
+            .rfind(|a| a.success)
+            .map_or(0, |a| a.version)
+    }
+
+    fn first_issue(&self) -> Option<(i64, &'static str)> {
+        self.applied
+            .iter()
+            .find_map(|a| a.issue.map(|issue| (a.version, issue)))
+    }
+
+    pub fn require_ready(self) -> Result<(), DbError> {
+        if self.state == State::Ready {
+            return Ok(());
+        }
+        tracing::error!(
+            state = ?self.state,
+            target = self.target,
+            applied = self.last_version(),
+            issue = ?self.first_issue(),
+            indexes = ?self.maintenance,
+            "schema is not ready"
+        );
+        Err(DbError::NotReady(Box::new(self)))
+    }
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{:?} target={} applied={}",
+            self.state,
+            self.target,
+            self.last_version()
+        )?;
+        if let Some((version, issue)) = self.first_issue() {
+            write!(f, ", {issue} at version {version}")?;
+        } else if self.state == State::Invalid {
+            write!(f, ", missing migration history")?;
+        }
+        if !self.maintenance.is_empty() {
+            write!(f, ", unfinished indexes {}", self.maintenance.join(", "))?;
+        }
+        Ok(())
+    }
 }
 
 impl Db {
@@ -82,20 +135,29 @@ impl Db {
             // Bounded by the session's five-second lock_timeout and the outer timeout.
             conn.lock().await?;
             stage = "history";
-            if inspect(&mut conn).await?.state == State::Invalid {
-                return Err(DbError::Decode("invalid migration history".into()));
+            let before = inspect(&mut conn).await?;
+            if before.state == State::Invalid {
+                return before.require_ready();
+            }
+            stage = "queue_indexes";
+            for index in &before.queue_indexes {
+                index.repair(&mut conn).await?;
             }
             stage = "sql";
             MIGRATOR.run_direct(None, &mut conn, false).await?;
+            if !before.pending.is_empty() {
+                tracing::info!(
+                    previous = before.last_version(),
+                    target = before.target,
+                    "applied database migrations"
+                );
+            }
             stage = "cache_indexes";
             cache::ensure_partition_indexes(&mut conn).await?;
             stage = "task_depth";
             queue::ensure_task_depth(&mut conn).await?;
             stage = "readiness";
-            if inspect(&mut conn).await?.state != State::Ready {
-                return Err(DbError::Decode("unfinished maintenance".into()));
-            }
-            Ok(())
+            inspect(&mut conn).await?.require_ready()
         })
         .await
         .unwrap_or_else(|_| Err(timed_out("migration")));
@@ -108,6 +170,48 @@ impl Db {
 
 fn timed_out(operation: &'static str) -> DbError {
     sqlx::Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, operation)).into()
+}
+
+// A failed CREATE INDEX CONCURRENTLY can leave an invalid index. The next
+// IF NOT EXISTS skips it, even if sqlx has yet to record that migration.
+#[derive(Debug)]
+struct QueueIndex {
+    version: i64,
+    name: String,
+    collision: bool,
+    present: bool,
+    applied: bool,
+}
+
+impl QueueIndex {
+    async fn repair(&self, conn: &mut PgConnection) -> Result<(), DbError> {
+        if self.collision {
+            return Err(DbError::Decode(format!(
+                "{} belongs to another object",
+                self.name
+            )));
+        }
+        if self.present {
+            tracing::warn!(index = %self.name, "dropping invalid queue index");
+            // Only names built from the fixed VALUES list below enter this statement.
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP INDEX CONCURRENTLY {}",
+                self.name
+            )))
+            .execute(&mut *conn)
+            .await?;
+        }
+        // Leave pending migrations to sqlx. These four migrations each contain
+        // only the index build, so the same SQL repairs a recorded build.
+        if self.applied {
+            let migration = MIGRATOR
+                .iter()
+                .find(|m| m.version == self.version)
+                .expect("embedded queue index migration");
+            sqlx::raw_sql(migration.sql.clone()).execute(conn).await?;
+        }
+        Ok(())
+    }
 }
 
 async fn inspect(conn: &mut PgConnection) -> Result<Status, DbError> {
@@ -157,7 +261,24 @@ async fn inspect(conn: &mut PgConnection) -> Result<Status, DbError> {
             checksum: hex::encode(&m.checksum),
         })
         .collect();
-    let mut maintenance = Vec::new();
+    let queue_indexes = sqlx::query_as!(QueueIndex,
+        r#"WITH needed(version, tbl) AS (
+              VALUES (103::bigint,'tasks'),(104,'actions'),(105,'commands'),(107,'scans')
+           )
+           SELECT v.version AS "version!", 'queue.' || v.tbl || '_sqs_unsent' AS "name!",
+                  c.oid IS NOT NULL AND t.relname::text IS DISTINCT FROM v.tbl AS "collision!",
+                  c.oid IS NOT NULL AS "present!", v.version <= $1 AS "applied!"
+           FROM needed v
+           LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = 'queue'
+           LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=v.tbl || '_sqs_unsent'
+           LEFT JOIN pg_catalog.pg_index i ON i.indexrelid=c.oid
+           LEFT JOIN pg_catalog.pg_class t ON t.oid=i.indrelid AND t.relnamespace=n.oid
+           WHERE (v.version <= $1 OR c.oid IS NOT NULL)
+             AND (i.indisvalid IS NOT TRUE OR t.relname::text IS DISTINCT FROM v.tbl)
+           ORDER BY v.version"#,
+        applied.last().map_or(0, |a| a.version),
+    ).fetch_all(&mut *conn).await?;
+    let mut maintenance: Vec<_> = queue_indexes.iter().map(|i| i.name.clone()).collect();
     if applied.iter().any(|a| a.version == 109 && a.success) {
         maintenance.extend(
             cache::invalid_parent_indexes(conn)
@@ -189,6 +310,7 @@ async fn inspect(conn: &mut PgConnection) -> Result<Status, DbError> {
         applied,
         pending,
         maintenance,
+        queue_indexes,
         state,
     })
 }

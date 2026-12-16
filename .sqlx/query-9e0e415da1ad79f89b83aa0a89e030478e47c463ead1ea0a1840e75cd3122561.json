@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH needed(version, tbl) AS (\n              VALUES (103::bigint,'tasks'),(104,'actions'),(105,'commands'),(107,'scans')\n           )\n           SELECT v.version AS \"version!\", 'queue.' || v.tbl || '_sqs_unsent' AS \"name!\",\n                  c.oid IS NOT NULL AND t.relname::text IS DISTINCT FROM v.tbl AS \"collision!\",\n                  c.oid IS NOT NULL AS \"present!\", v.version <= $1 AS \"applied!\"\n           FROM needed v\n           LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = 'queue'\n           LEFT JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=v.tbl || '_sqs_unsent'\n           LEFT JOIN pg_catalog.pg_index i ON i.indexrelid=c.oid\n           LEFT JOIN pg_catalog.pg_class t ON t.oid=i.indrelid AND t.relnamespace=n.oid\n           WHERE (v.version <= $1 OR c.oid IS NOT NULL)\n             AND (i.indisvalid IS NOT TRUE OR t.relname::text IS DISTINCT FROM v.tbl)\n           ORDER BY v.version",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "collision!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "present!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "applied!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "9e0e415da1ad79f89b83aa0a89e030478e47c463ead1ea0a1840e75cd3122561"
+}
