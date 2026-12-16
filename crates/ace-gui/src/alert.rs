@@ -2492,7 +2492,7 @@ pub(crate) async fn result_page(
     };
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
     let page = match one(&query, "observable") {
-        Some(raw) => {
+        Some(raw) if layout.triage() => {
             let Ok(observable) = raw.parse() else {
                 return missing(layout);
             };
@@ -2537,13 +2537,32 @@ pub(crate) async fn result_page(
             };
             ResultPage::new(layout.clone(), &tree, result, &gui.views)
         }
-        None => {
+        observable => {
+            let focused = match observable {
+                Some(raw) => match raw.parse::<i64>() {
+                    Ok(observable) => Some(observable),
+                    Err(_) => return missing(layout),
+                },
+                None => None,
+            };
             let found = match gui.service.alert_result(&viewer.actor, id, result).await {
                 Ok(found) => found,
                 Err(ServiceError::NotFound(_)) => return missing(layout),
                 Err(error) => return Failure::from_service(error, &parts).into_response(),
             };
-            Some(ResultPage::from_result(layout.clone(), &found, &gui.views))
+            if let Some(observable) = focused
+                && found.observable_id != observable
+            {
+                return missing(layout);
+            }
+            let mut page = ResultPage::from_result(layout.clone(), &found, &gui.views);
+            if let Some(observable) = focused {
+                for (added, o) in page.added.iter_mut().zip(&found.added) {
+                    added.path = format!("/alerts/{id}/observables/{}", o.id);
+                }
+                page.focused_observable = Some(observable);
+            }
+            Some(page)
         }
     };
     let Some(mut page) = page else {
