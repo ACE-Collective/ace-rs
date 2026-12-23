@@ -63,6 +63,9 @@ routes:
 
 `match` takes `kind` (`finding` or `parser_change`), `rule`, `severity`, `role` and `source`.
 
+A finding is sent once; if it resolves and comes back, it is sent again. A parser change is offered
+to its route for a week, so a delivery that failed is tried on the next watch.
+
 `suppressions.yaml` silences a source's rule until a date. The date is required; once it passes, the
 suppression becomes a finding until it is removed or renewed. The page's **Silence** button shows the
 YAML to add.
