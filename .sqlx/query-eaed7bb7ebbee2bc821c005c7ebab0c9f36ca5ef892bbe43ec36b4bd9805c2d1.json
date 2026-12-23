@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tuning.items (signature_uuid, signature_family, state)\n                           VALUES ($1, $2, 'open')\n                           ON CONFLICT (signature_uuid) WHERE state IN ('open', 'in_progress')\n                           DO UPDATE SET signature_uuid = EXCLUDED.signature_uuid\n                           RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "tuning.items",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "eaed7bb7ebbee2bc821c005c7ebab0c9f36ca5ef892bbe43ec36b4bd9805c2d1"
+}

@@ -12,7 +12,8 @@
 //! so a key that holds nothing learns nothing.
 //!
 //! **Who may call.** Each route needs its own permission, ace3's: `ai:<backend>` for a backend's
-//! query, `ai:alert`, `ai:event`, `ai:search` and `ai:export`. Listing the backends needs
+//! query, `ai:alert`, `ai:event`, `ai:search`, `ai:export` and `ai:data_health` (data health's
+//! telemetry: the measured fields of each source). Listing the backends needs
 //! `ai:backends`, which is ace-rs's: ace3 lets any authenticated key list them, and ace-rs has no route but
 //! the ping that asks for nothing. Only an API key may call, as in ace3, where no browser talks to the
 //! app: a session is refused even if its user holds the permission.
@@ -32,7 +33,8 @@
 //!
 //! **Audit.** Every operation writes an audit row before it answers (`ai_record`, one row a request):
 //! the key, the event (ace3's names: `query`, `query_rejected`, `query_error`, `rate_limited`,
-//! `alert_read`, `event_read`, `search`, `similar`, `export_alerts` and their `_error`s), what was
+//! `alert_read`, `event_read`, `search`, `similar`, `export_alerts` and their `_error`s, and
+//! `telemetry_sources`, `telemetry_source`, `telemetry_field_history` and `telemetry_fields`), what was
 //! asked and how much came back in counts and bytes. The query's text is recorded, as ace3 records it:
 //! what an agent asked is the point of the trail. No row or alert content is. If the row can't be
 //! written the request fails and returns nothing, so nothing an `ai:` key reaches can read without a
@@ -75,10 +77,12 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::alerts::{Alert, AlertQuery, AlertSort, AlertSummary, ObservablePage};
+use crate::data_health::{TelemetryFilter, TelemetryKind};
 use crate::events::{Event, EventRef};
 use crate::gate::{Audited, Change, Recorded, Target};
 use crate::permission::{
-    AI_ALERT, AI_BACKENDS, AI_EVENT, AI_EXPORT, AI_SEARCH, ALERT_READ, PermissionName,
+    AI_ALERT, AI_BACKENDS, AI_DATA_HEALTH, AI_EVENT, AI_EXPORT, AI_SEARCH, ALERT_READ,
+    PermissionName,
 };
 use crate::search::{SearchRequest, SearchResponse, SimilarRequest};
 use crate::{Actor, Component, FilterEntry, Service, ServiceError};
@@ -538,6 +542,13 @@ struct AiAudit<'a> {
     after: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     more: Option<bool>,
+    /// A telemetry read's source, field name and kind of source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_kind: Option<&'a str>,
 }
 
 impl Recorded for AiAudit<'_> {}
@@ -1467,6 +1478,141 @@ impl Service {
             alerts,
             next: page.next,
         })
+    }
+}
+
+/// Data health's telemetry under `ai:data_health`, each read recorded: ace3's
+/// `data_health_monitor/api/telemetry.py` on the AI investigation API.
+impl Service {
+    pub async fn ai_data_health_sources(
+        &self,
+        actor: &Actor,
+        filter: &TelemetryFilter,
+    ) -> Result<Value, ServiceError> {
+        self.ai_gate(actor, "ai_data_health_sources", &AI_DATA_HEALTH)
+            .await?;
+        let read = self
+            .data_health_telemetry_sources(actor, &AI_DATA_HEALTH, filter)
+            .await;
+        self.ai_telemetry_record(
+            actor,
+            Target::data_health_telemetry("sources"),
+            AiAudit {
+                event: "telemetry_sources",
+                source_kind: filter.kind.map(TelemetryKind::as_str),
+                backend: filter.backend.as_deref(),
+                query: filter.q.as_deref(),
+                ..AiAudit::default()
+            },
+            read,
+        )
+        .await
+    }
+
+    pub async fn ai_data_health_source(
+        &self,
+        actor: &Actor,
+        source_id: &str,
+    ) -> Result<Value, ServiceError> {
+        self.ai_gate(actor, "ai_data_health_source", &AI_DATA_HEALTH)
+            .await?;
+        let read = self
+            .data_health_telemetry_source(actor, &AI_DATA_HEALTH, source_id)
+            .await;
+        self.ai_telemetry_record(
+            actor,
+            Target::data_health_telemetry(source_id),
+            AiAudit {
+                event: "telemetry_source",
+                source_id: Some(source_id),
+                ..AiAudit::default()
+            },
+            read,
+        )
+        .await
+    }
+
+    pub async fn ai_data_health_field_history(
+        &self,
+        actor: &Actor,
+        source_id: &str,
+        name: &str,
+    ) -> Result<Value, ServiceError> {
+        self.ai_gate(actor, "ai_data_health_field_history", &AI_DATA_HEALTH)
+            .await?;
+        let read = self
+            .data_health_field_history(actor, &AI_DATA_HEALTH, source_id, name)
+            .await;
+        self.ai_telemetry_record(
+            actor,
+            Target::data_health_telemetry(source_id),
+            AiAudit {
+                event: "telemetry_field_history",
+                source_id: Some(source_id),
+                field: Some(name),
+                ..AiAudit::default()
+            },
+            read,
+        )
+        .await
+    }
+
+    pub async fn ai_data_health_search_fields(
+        &self,
+        actor: &Actor,
+        q: &str,
+        limit: u32,
+    ) -> Result<Value, ServiceError> {
+        self.ai_gate(actor, "ai_data_health_search_fields", &AI_DATA_HEALTH)
+            .await?;
+        let read = self
+            .data_health_search_fields(actor, &AI_DATA_HEALTH, q, limit)
+            .await;
+        self.ai_telemetry_record(
+            actor,
+            Target::data_health_telemetry("fields"),
+            AiAudit {
+                event: "telemetry_fields",
+                query: Some(q),
+                limit: Some(limit),
+                ..AiAudit::default()
+            },
+            read,
+        )
+        .await
+    }
+
+    /// Records a telemetry read before answering it, a missing source included, as ace3 records
+    /// `found: false`.
+    async fn ai_telemetry_record(
+        &self,
+        actor: &Actor,
+        target: Target,
+        base: AiAudit<'_>,
+        read: Result<Value, ServiceError>,
+    ) -> Result<Value, ServiceError> {
+        let (status, count) = match &read {
+            Ok(value) => (
+                200,
+                value["count"]
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok()),
+            ),
+            Err(ServiceError::NotFound(_)) => (404, None),
+            Err(_) => return read,
+        };
+        self.ai_record(
+            actor,
+            &AI_DATA_HEALTH,
+            target,
+            &AiAudit {
+                status,
+                result_count: count,
+                ..base
+            },
+        )
+        .await?;
+        read
     }
 }
 

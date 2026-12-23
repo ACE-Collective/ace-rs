@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM data_health.profiles WHERE id IN (\n                 SELECT id FROM (\n                     SELECT id, taken_at, row_number() OVER (\n                         PARTITION BY source_id, (taken_at AT TIME ZONE 'UTC')::date ORDER BY taken_at DESC) AS rn\n                     FROM data_health.profiles WHERE origin = 'check') p\n                 WHERE taken_at < now() - interval '400 days' OR (taken_at < now() - interval '7 days' AND rn > 1)\n                 LIMIT 5000)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "85e621e91a73a5b3d1cdb60277b421826938d5723ac2f7ca74dcb7f2739e70ac"
+}

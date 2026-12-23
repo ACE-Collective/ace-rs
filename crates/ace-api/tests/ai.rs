@@ -32,6 +32,10 @@ async fn the_ai_routes_are_on_their_own_listener() {
             AI_SEARCH,
             AI_SIMILAR,
             AI_EXPORT,
+            AI_DH_SOURCES,
+            AI_DH_SOURCE,
+            AI_DH_FIELD_HISTORY,
+            AI_DH_FIELDS,
             PING
         ]
         .into_iter()
@@ -1272,6 +1276,15 @@ async fn ai_limits(client: &mut Client<'_>) {
         ),
         (M::GET, AI_EVENT, on_event(AI_EVENT, 1), Send::Nothing),
     ]);
+    every.extend(
+        [
+            AI_DH_SOURCES,
+            AI_DH_SOURCE,
+            AI_DH_FIELD_HISTORY,
+            AI_DH_FIELDS,
+        ]
+        .map(|route| (M::GET, route, fill(route, alerted, 1), Send::Nothing)),
+    );
     for (method, route, path, send) in every {
         let unasked = if method == M::GET {
             Send::Nothing
@@ -1361,7 +1374,7 @@ async fn a_key_scoped_to_the_ai_api_reaches_nothing_else() {
         );
         checked += 1;
     }
-    assert_eq!(checked, 264, "every other route was swept");
+    assert_eq!(checked, 280, "every other route was swept");
     assert_eq!(
         (audit_count(&stack).await, root_count(&stack).await),
         before,

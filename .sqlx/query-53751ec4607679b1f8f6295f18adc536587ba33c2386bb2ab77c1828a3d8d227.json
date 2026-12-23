@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM data_health.findings",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "53751ec4607679b1f8f6295f18adc536587ba33c2386bb2ab77c1828a3d8d227"
+}

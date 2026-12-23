@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q.id, q.root_id, q.signature_version, q.user_id,\n                                  u.username::text AS \"username?\", q.requested_at, q.comment,\n                                  COALESCE(r.disposition = ANY ($3), false) AS \"live!\"\n                           FROM tuning.requests q\n                           JOIN analysis.roots r ON r.id = q.root_id\n                           LEFT JOIN service.users u ON u.id = q.user_id\n                           WHERE q.item_id = $1 AND ($2::bigint IS NULL OR q.id > $2)\n                           ORDER BY q.id\n                           LIMIT $4",
+  "query": "SELECT q.id, q.root_id, q.monitor, q.monitor_reference, q.signature_version,\n                                  q.user_id, u.username::text AS \"username?\", q.requested_at, q.comment,\n                                  (q.monitor IS NOT NULL OR COALESCE(r.disposition = ANY ($3), false))\n                                      AS \"live!\"\n                           FROM tuning.requests q\n                           LEFT JOIN analysis.roots r ON r.id = q.root_id\n                           LEFT JOIN service.users u ON u.id = q.user_id\n                           WHERE q.item_id = $1 AND ($2::bigint IS NULL OR q.id > $2)\n                           ORDER BY q.id\n                           LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -27,6 +27,28 @@
       },
       {
         "ordinal": 2,
+        "name": "monitor",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "monitor"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "monitor_reference",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tuning.requests",
+            "name": "monitor_reference"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "signature_version",
         "type_info": "Text",
         "origin": {
@@ -37,7 +59,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 5,
         "name": "user_id",
         "type_info": "Uuid",
         "origin": {
@@ -48,13 +70,13 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 6,
         "name": "username?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 5,
+        "ordinal": 7,
         "name": "requested_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -65,7 +87,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 8,
         "name": "comment",
         "type_info": "Text",
         "origin": {
@@ -76,7 +98,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 9,
         "name": "live!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -92,7 +114,9 @@
     },
     "nullable": [
       false,
-      false,
+      true,
+      true,
+      true,
       true,
       true,
       null,
@@ -101,5 +125,5 @@
       null
     ]
   },
-  "hash": "00e3bfd8586536cae796d75eae2d43db712b4a765a379c7d8cef431d2c723905"
+  "hash": "421c9a5df2dcba0279219795738d86f4ec3208c857eb70432e10572d18faa164"
 }

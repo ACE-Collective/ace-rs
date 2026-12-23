@@ -3085,6 +3085,810 @@
         }
       }
     },
+    "/api/data-health/v1/dashboard": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "Job status, open and recently resolved findings, watched parsers, recent parser changes and the\nsuppressions in force.",
+        "operationId": "dashboard",
+        "responses": {
+          "200": {
+            "description": "The dashboard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/history": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "A summary of each full health check in the last two weeks, oldest first.",
+        "operationId": "history",
+        "responses": {
+          "200": {
+            "description": "The runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/parsers/changes/{id}/diff": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "The definition diff recorded for one parser change.",
+        "operationId": "parser_diff",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The parser change's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A unified diff",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No diff was recorded for that change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/senders": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "The last full check's sender census: every feed with each sender's events per slot.",
+        "operationId": "senders",
+        "responses": {
+          "200": {
+            "description": "The feeds",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No check with a sender census has completed yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/sources": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "Every source the last full health check sampled, worst first.",
+        "operationId": "sources",
+        "responses": {
+          "200": {
+            "description": "The sources",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No health check has completed yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/telemetry/field-history": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "One field in every measurement of a source, oldest first.",
+        "operationId": "field_history",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "query",
+            "description": "The source id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The field name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The measurements",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter missing or too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No measurement of that source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/telemetry/fields": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "Where fields named like `q` are, across every source.",
+        "operationId": "search_fields",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Part of a field name, any case, at least 2 characters",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 500, 200 when left out",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A q or a limit out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/telemetry/source": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "One source: each field's population, shape and examples in its current measurement, the hunts\nusing it, and every measurement.",
+        "operationId": "telemetry_source",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "query",
+            "description": "The source id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No source_id, or one too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/telemetry/sources": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "Every source with its current measurement, how many hunts use it and its last verdict.",
+        "operationId": "telemetry_sources",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`source`, or `catalog_event`: a sensor catalog's event",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "backend",
+            "in": "query",
+            "description": "The backend's id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Part of the source id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "used",
+            "in": "query",
+            "description": "Only sources a hunt uses a field of",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "measured",
+            "in": "query",
+            "description": "Only sources with a measurement",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sources",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/tuning-requests": {
+      "post": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "Queues one hunt for tuning because of one problem, with the evidence as the request's comment.\nThe same problem and hunt again adds no request (`created` is false).",
+        "operationId": "send_to_tuning",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TuningSend"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The tuning item the hunt is on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A problem a hunt change doesn't fix, a field out of range, or a body that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold alert:write, or a session's request came from another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such problem, or the hunt isn't one it affects",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/verifications": {
+      "post": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "Queues a fresh check of one parser change or one source. A target with one queued or running\ngets that one back.",
+        "operationId": "request_verification",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerificationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "The queued or running check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown kind, a target too long, or a body that isn't one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read, or a session's request came from another site",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No recorded change for that parser, or no such source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data-health/v1/verifications/{id}": {
+      "get": {
+        "tags": [
+          "data_health"
+        ],
+        "summary": "One verification: queued, running, done with its result, or failed.",
+        "operationId": "verification",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The verification's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The verification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An id that isn't a uuid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credential, or one that isn't valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The actor doesn't hold signature:read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such verification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/email/v1/archive": {
       "get": {
         "tags": [
@@ -33283,15 +34087,18 @@
         "description": "One analyst's request that the item's signature be tuned because of one alert.",
         "required": [
           "id",
-          "alert_uuid",
           "requested_at",
           "live",
           "can_withdraw"
         ],
         "properties": {
           "alert_uuid": {
-            "type": "string",
-            "format": "uuid"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Null for a monitor's request."
           },
           "can_withdraw": {
             "type": "boolean",
@@ -33311,6 +34118,18 @@
           "live": {
             "type": "boolean",
             "description": "The alert's disposition is still in the FP class."
+          },
+          "monitor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "monitor_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "requested_at": {
             "type": "string",
@@ -33353,6 +34172,29 @@
             }
           }
         }
+      },
+      "TuningSend": {
+        "type": "object",
+        "description": "A hunt to send to the signature tuning queue because of one problem.",
+        "required": [
+          "kind",
+          "problem_id",
+          "hunt_uuid"
+        ],
+        "properties": {
+          "hunt_uuid": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`parser` or `finding`."
+          },
+          "problem_id": {
+            "type": "string",
+            "description": "The parser change's or the open finding's id."
+          }
+        },
+        "additionalProperties": false
       },
       "UserBody": {
         "type": "object",
@@ -33974,6 +34816,25 @@
           "inherited_multi"
         ]
       },
+      "VerificationRequest": {
+        "type": "object",
+        "description": "What to check again.",
+        "required": [
+          "kind",
+          "target"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`parser`, a parser's newest change replayed, or `source`, a source sampled again."
+          },
+          "target": {
+            "type": "string",
+            "description": "`<platform>/<parser>` for a parser, the source id for a source."
+          }
+        },
+        "additionalProperties": false
+      },
       "VotesBody": {
         "type": "object",
         "description": "How many contributing detections vote TP or FP, at each strength (verdict source).",
@@ -34276,6 +35137,10 @@
     {
       "name": "signature_tuning",
       "description": "The signature tuning queue: signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of each request"
+    },
+    {
+      "name": "data_health",
+      "description": "Whether the sources hunts read still send the fields they use: findings, senders, parser changes and field telemetry"
     },
     {
       "name": "svs",

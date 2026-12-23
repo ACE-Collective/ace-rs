@@ -66,9 +66,9 @@ use crate::yara_qa::{
     prune_qa_matches_records_its_row, purge_qa_matches_records_its_row,
 };
 use crate::{
-    add_observable_tests, ai_tests, alert_automation_tests, alert_comment_tests, directive_tests,
-    manual_tests, ownership_tests, routing_tests, signature_tuning_tests, svs_attribution_tests,
-    svs_catalog_tests, svs_results_tests, svs_runs_tests,
+    add_observable_tests, ai_tests, alert_automation_tests, alert_comment_tests, data_health_tests,
+    directive_tests, manual_tests, ownership_tests, routing_tests, signature_tuning_tests,
+    svs_attribution_tests, svs_catalog_tests, svs_results_tests, svs_runs_tests,
 };
 
 fn alice_json() -> Value {
@@ -307,6 +307,9 @@ async fn every_write_function_has_an_audit_test_in_turn() {
         signature_tuning_tests::request_signature_tuning_records_its_row(db).await,
         signature_tuning_tests::set_signature_tuning_state_records_its_row(db).await,
         signature_tuning_tests::withdraw_signature_tuning_request_records_its_row(db).await,
+        signature_tuning_tests::request_monitor_tuning_records_its_row(db).await,
+        data_health_tests::data_health_request_verification_records_its_row(db).await,
+        data_health_tests::data_health_submit_alert_records_its_row(db).await,
         trigger_scheduled_task_records_its_row(db).await,
         invalidate_cache_records_its_row(db).await,
     ]);
@@ -1760,6 +1763,7 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
     let alert_comment = alert_comment_tests::before_the_audit_breaks(&service, &actor, root).await;
     alert_comment_tests::seed_pin(db, alert_comment).await;
     let tuning = signature_tuning_tests::before_the_audit_breaks(&service, &actor, db).await;
+    data_health_tests::a_report(&service).await;
     let tuning_before = signature_tuning_tests::queue_rows(db).await;
     let before = (
         row(db, root).await,
@@ -2795,6 +2799,9 @@ async fn every_write_fails_when_its_audit_fails_in_turn() {
     );
     attempts.extend(
         signature_tuning_tests::attempts_with_the_audit_broken(&service, &actor, tuning).await,
+    );
+    attempts.extend(
+        data_health_tests::attempts_with_the_audit_broken(&service, &actor, &hunt_bucket).await,
     );
     attempts.push((
         "trigger_scheduled_task",

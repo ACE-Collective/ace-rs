@@ -1,0 +1,74 @@
+{#- ace3's data_health/telemetry.html (src/data_health.rs): every source's measured fields, filled by
+    static/telemetry.js from /signatures/telemetry/api. -#}
+{% extends "base.html" %}
+{% block title %}Telemetry · Signatures · ACE{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ stylesheet }}">
+{% endblock %}
+{% block content %}
+<section class="signatures telemetry" id="tm_page">
+  <p><a href="/signatures">Signatures</a> / <a href="#" id="tm_crumb_home">Telemetry</a><span class="d-none" id="tm_crumb_sep"> / <span aria-current="page" id="tm_crumb_here"></span></span></p>
+  <h1>Telemetry</h1>
+  <p class="text-muted">The fields each source and sensor event carries, measured again on every health check:
+    how often each is filled, its shape and values, and which hunts read it. A field's history shows when that changed.</p>
+
+  <div id="tm_error" class="dh-alert d-none" role="alert"></div>
+
+  <!-- list: every source, filterable, and a search for a field name across all of them -->
+  <div id="tm_list">
+    <form class="tm-toolbar" id="tm_filters">
+      <div class="dh-tabs" id="tm_kind_tabs" role="tablist">
+        <button type="button" role="tab" class="active" data-kind="source" aria-selected="true">Sources <span class="badge tone-neutral"></span></button>
+        <button type="button" role="tab" data-kind="catalog_event" aria-selected="false">Sensor events <span class="badge tone-neutral"></span></button>
+      </div>
+      <div class="tm-search">
+        <span class="tm-meta text-muted" id="tm_list_note">loading…</span>
+        <span class="tm-help tm-meta text-muted" tabindex="0" role="img" aria-label="How to sort and filter"
+              title="Select a header to sort by it; again to reverse. The row under the headers filters each column: text contains it (!text excludes), numbers compare (>50, <=10, 10-90), Populated is in percent, Measured is an age in d, h or w (<1d: within a day). In any column * keeps rows with a value, !* those without.">?</span>
+        <label for="tm_field_q">Find a field</label>
+        <input type="text" class="form-control" id="tm_field_q" placeholder="CommandLine, user.name…">
+        <button type="submit" id="tm_field_go">Search</button>
+      </div>
+    </form>
+    <table class="table table-hover" id="tm_sources_table"></table>
+  </div>
+
+  <!-- one field name across every source -->
+  <div id="tm_fields" class="d-none">
+    <p class="tm-meta text-muted" id="tm_fields_note"></p>
+    <table class="table" id="tm_field_table"></table>
+  </div>
+
+  <!-- one source: its context, health, current fields and what the hunts expect -->
+  <div id="tm_source" class="d-none">
+    <h2 class="mb-1"><code id="tm_source_id"></code></h2>
+    <div class="tm-meta text-muted mb-2" id="tm_source_scope"></div>
+    <div class="tm-context-cards">
+      <div class="card">
+        <h3>Context</h3>
+        <div class="tm-context" id="tm_source_context"></div>
+      </div>
+      <div class="card">
+        <h3>Now</h3>
+        <div class="tm-meta" id="tm_source_now"></div>
+      </div>
+    </div>
+    <h2 class="mb-1">Fields</h2>
+    <p class="tm-meta text-muted mb-1" id="tm_source_fields_note"></p>
+    <table class="table" id="tm_source_fields_table"></table>
+    <div id="tm_unseen_block" class="d-none">
+      <h2>Read by hunts, not in this measurement</h2>
+      <p class="tm-meta text-muted">Sparse enough that the sample missed them, or gone. The health check judges which.</p>
+      <table class="table">
+        <thead><tr><th>Field</th><th>Purpose</th><th>Hunts</th></tr></thead>
+        <tbody id="tm_source_unseen"></tbody>
+      </table>
+    </div>
+    <h2>Measurements</h2>
+    <table class="table">
+      <thead><tr><th>Taken</th><th>From</th><th>Events</th><th>Window</th></tr></thead>
+      <tbody id="tm_source_profiles"></tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

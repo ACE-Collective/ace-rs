@@ -22,6 +22,7 @@
 {% if layout.console() %}
 <script nonce="{{ layout.nonce }}" src="{{ layout.console_script() }}" defer></script>
 {% endif %}
+{%- block head %}{% endblock %}
 </head>
 <body data-workspace="{{ layout.workspace.id }}" data-workspace-version="{{ layout.workspace.version }}"{% if let Some(renderer) = layout.renderer %} data-renderer="{{ renderer.id }}" data-version="{{ renderer.version }}"{% endif %}>
 <a class="skip" href="#content">Skip to the page</a>

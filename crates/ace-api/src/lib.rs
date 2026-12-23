@@ -224,6 +224,20 @@
 //! 422; the trailing slash has no route of its own; requests aren't scoped to a node's alerts, since
 //! ace-rs has one database.
 //!
+//! Data health (`ace_service`'s `data_health`), ace3's `data_health_monitor` API
+//! (`/api/v2/integrations/data_health`), under `/api/data-health/v1`: reads and verifications under
+//! `signature:read`, a tuning request under `alert:write` (this crate's `data_health`). Its telemetry
+//! is also on the AI investigation API, under `ai:data_health`. The GUI's pages call copies of these
+//! routes under `/signatures/` (`ace-gui`).
+//!
+//! | ace3 | here, under `/api/data-health/v1` |
+//! |---|---|
+//! | `GET /dashboard`, `/sources`, `/senders`, `/history` | the same |
+//! | `GET /parsers/changes/{id}/diff` | the same, `text/plain` |
+//! | `POST /verifications`, `GET /verifications/{id}` | the same; kinds `parser` (`<platform>/<parser>`) and `source` |
+//! | `POST /tuning-requests` | the same |
+//! | `GET /telemetry/sources`, `/source`, `/field-history`, `/fields` | the same; a source's kind is `source` or `catalog_event` |
+//!
 //! ace3's `svs` routers' samples (PLAN.md 7.10 batch 2), under ace3's `signature:read`, `signature:download`,
 //! `alert:write` with `signature:read` for the label actions, and `svs:admin` (`ace_service`'s
 //! `svs_samples` docs). A sample is named by its file's sha256 and its rule's uuid meta:
@@ -583,6 +597,7 @@ mod auth;
 mod cache;
 mod cli;
 mod crashes;
+mod data_health;
 mod detection;
 mod detection_points;
 mod email;
@@ -985,6 +1000,42 @@ impl Web {
             .route(
                 "/api/signature-tuning/v1/requests/{id}",
                 delete(signature_tuning::withdraw),
+            )
+            .route("/api/data-health/v1/dashboard", get(data_health::dashboard))
+            .route("/api/data-health/v1/sources", get(data_health::sources))
+            .route("/api/data-health/v1/senders", get(data_health::senders))
+            .route("/api/data-health/v1/history", get(data_health::history))
+            .route(
+                "/api/data-health/v1/parsers/changes/{id}/diff",
+                get(data_health::parser_diff),
+            )
+            .route(
+                "/api/data-health/v1/verifications",
+                post(data_health::request_verification).layer(json_limit),
+            )
+            .route(
+                "/api/data-health/v1/verifications/{id}",
+                get(data_health::verification),
+            )
+            .route(
+                "/api/data-health/v1/tuning-requests",
+                post(data_health::send_to_tuning).layer(json_limit),
+            )
+            .route(
+                "/api/data-health/v1/telemetry/sources",
+                get(data_health::telemetry_sources),
+            )
+            .route(
+                "/api/data-health/v1/telemetry/source",
+                get(data_health::telemetry_source),
+            )
+            .route(
+                "/api/data-health/v1/telemetry/field-history",
+                get(data_health::field_history),
+            )
+            .route(
+                "/api/data-health/v1/telemetry/fields",
+                get(data_health::search_fields),
             )
             .route("/api/svs/v1/samples", get(svs_samples::list))
             .route(
@@ -1603,6 +1654,18 @@ impl Web {
         signature_tuning::requests,
         signature_tuning::set_state,
         signature_tuning::withdraw,
+        data_health::dashboard,
+        data_health::sources,
+        data_health::senders,
+        data_health::history,
+        data_health::parser_diff,
+        data_health::request_verification,
+        data_health::verification,
+        data_health::send_to_tuning,
+        data_health::telemetry_sources,
+        data_health::telemetry_source,
+        data_health::field_history,
+        data_health::search_fields,
         svs_samples::list,
         svs_samples::export_csv,
         svs_samples::export_ndjson,
@@ -1750,6 +1813,7 @@ impl Web {
         (name = "cli", description = "ace commands run from the GUI, contained on a pool until their deadline"),
         (name = "yara_qa", description = "YARA rules in QA mode, the files they matched, and purges"),
         (name = "signature_tuning", description = "The signature tuning queue: signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of each request"),
+        (name = "data_health", description = "Whether the sources hunts read still send the fields they use: findings, senders, parser changes and field telemetry"),
         (name = "svs", description = "SVS's samples: the files YARA rules matched on alerts graded TP or FP, their labels, retirements and deletions; and YARA validations, a rule change replayed over them"),
         (name = "events", description = "Events, the alerts in them, threat types and malware's threats"),
         (name = "filters", description = "A list screen's filters, their share links, and the caller's saved filters"),
@@ -1783,6 +1847,10 @@ pub struct ApiDoc;
         ai::search_alerts,
         ai::search_similar,
         ai::export_alerts,
+        ai::telemetry_sources,
+        ai::telemetry_source,
+        ai::telemetry_field_history,
+        ai::telemetry_fields,
     ),
     modifiers(&KeyScheme),
     security(("api_key" = [])),
@@ -1854,6 +1922,22 @@ impl AiWeb {
                 post(ai::search_similar).layer(json_limit),
             )
             .route("/api/ai/v1/export/alerts", get(ai::export_alerts))
+            .route(
+                "/api/ai/v1/integrations/data_health/telemetry/sources",
+                get(ai::telemetry_sources),
+            )
+            .route(
+                "/api/ai/v1/integrations/data_health/telemetry/source",
+                get(ai::telemetry_source),
+            )
+            .route(
+                "/api/ai/v1/integrations/data_health/telemetry/field-history",
+                get(ai::telemetry_field_history),
+            )
+            .route(
+                "/api/ai/v1/integrations/data_health/telemetry/fields",
+                get(ai::telemetry_fields),
+            )
             .layer(axum::middleware::from_fn(auth::with_source))
             .with_state(self.clone())
     }

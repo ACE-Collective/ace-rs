@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE data_health.jobs SET\n                 last_finished = now(), duration_seconds = $2, outcome = $3,\n                 last_ok = CASE WHEN $4::text IS NULL THEN now() ELSE last_ok END,\n                 failing_since = CASE WHEN $4::text IS NULL THEN NULL ELSE COALESCE(failing_since, now()) END,\n                 last_failure = $4\n             WHERE job = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8e5ec9aad9c154afb62b67d6e51632a8ec4c195421b2b9f90e34a416b774b7c0"
+}

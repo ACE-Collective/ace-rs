@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM data_health.runs WHERE checked_at < now() - interval '14 days'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c033cce00bd4461170a3e216135534c64434057a4af36c0f3cb37fdc462b2ffc"
+}

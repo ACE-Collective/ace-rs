@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE data_health.jobs SET last_started = NULL WHERE job = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7d26313522414e38fffface27872a256fb5b8d3d2baf6b04ee795c078a613acc"
+}

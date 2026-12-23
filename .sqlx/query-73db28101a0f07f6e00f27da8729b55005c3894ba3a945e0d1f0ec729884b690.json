@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO data_health.resolved_findings (resolved_at, finding) VALUES ($1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "73db28101a0f07f6e00f27da8729b55005c3894ba3a945e0d1f0ec729884b690"
+}

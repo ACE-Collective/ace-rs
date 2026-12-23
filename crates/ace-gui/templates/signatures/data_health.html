@@ -1,0 +1,164 @@
+{#- ace3's data_health/index.html (the data health pages, src/data_health.rs): the health check's
+    findings, senders, parser changes and sources, filled by static/data_health.js from
+    /signatures/data-health/api. -#}
+{% extends "base.html" %}
+{% block title %}Data Health · Signatures · ACE{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="{{ stylesheet }}">
+{% endblock %}
+{% block content %}
+<section class="signatures data-health" id="dh_page">
+  <p><a href="/signatures">Signatures</a> / Data Health</p>
+  <h1>Data Health</h1>
+  <p class="text-muted">Are the sources hunts read still sending data with the fields the hunts use, and has a parser change changed one of those fields? The <a href="/signatures/telemetry">telemetry</a> pages show every field.</p>
+
+  <div id="dh_error" class="dh-alert d-none" role="alert"></div>
+
+  <div class="dh-cards">
+    <div class="card">
+      <h2>Health check</h2>
+      <div id="dh_job_check" class="dh-meta text-muted">loading…</div>
+    </div>
+    <div class="card">
+      <h2>Parser watch</h2>
+      <div id="dh_job_parsers" class="dh-meta text-muted">loading…</div>
+    </div>
+    <div class="card">
+      <h2>Sources in the last check</h2>
+      <div id="dh_summary" class="dh-meta text-muted">loading…</div>
+    </div>
+    <div class="card">
+      <h2>Senders in the last check</h2>
+      <div id="dh_senders_summary" class="dh-meta text-muted">loading…</div>
+    </div>
+  </div>
+
+  <div class="card mb-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-baseline gap-2 mb-1">
+      <h2 class="mb-0">The last two weeks of checks</h2>
+      <div class="dh-legend">
+        <span><i class="dh-chip-red"></i>no data</span>
+        <span><i class="dh-chip-red dh-l-faded"></i>field missing</span>
+        <span><i class="dh-chip-grey"></i>query error / too few events</span>
+        <span><i class="dh-chip-amber dh-l-pale"></i>delayed (info)</span>
+        <span><i class="dh-l-line dh-l-tracked"></i>tracked findings</span>
+        <span><i class="dh-l-line dh-l-senders"></i>senders silent or missing</span>
+      </div>
+    </div>
+    <div id="dh_trend" class="dh-chart"></div>
+  </div>
+
+  <div class="dh-tabs" role="tablist">
+    <button type="button" role="tab" class="active" aria-selected="true" data-tab="dh_tab_findings">Open findings <span id="dh_count_findings" class="badge"></span></button>
+    <button type="button" role="tab" aria-selected="false" data-tab="dh_tab_senders">Senders <span id="dh_count_senders" class="badge"></span></button>
+    <button type="button" role="tab" aria-selected="false" data-tab="dh_tab_parsers">Parsers <span id="dh_count_changes" class="badge"></span></button>
+    <button type="button" role="tab" aria-selected="false" data-tab="dh_tab_sources">Sources <span id="dh_count_sources" class="badge"></span></button>
+    <button type="button" role="tab" aria-selected="false" data-tab="dh_tab_resolved">Resolved <span id="dh_count_resolved" class="badge"></span></button>
+  </div>
+
+  <div class="dh-panes">
+    <div id="dh_tab_findings" role="tabpanel">
+      <div id="dh_timeline_block" class="d-none mb-3">
+        <div class="d-flex justify-content-between align-items-baseline">
+          <h3 class="mb-1">When each finding opened and closed <span class="dh-meta text-muted fw-normal">open, and resolved in the last week</span></h3>
+          <div class="dh-legend">
+            <span><i class="dh-chip-red"></i>critical</span><span><i class="dh-chip-amber"></i>warning</span>
+            <span><i class="dh-chip-blue"></i>info</span><span><i class="dh-chip-grey dh-l-pale"></i>resolved</span>
+          </div>
+        </div>
+        <div id="dh_timeline" class="dh-chart"></div>
+      </div>
+      <p class="dh-meta text-muted" id="dh_findings_note"></p>
+      <table class="table table-hover">
+        <thead><tr><th>Severity</th><th>Source</th><th>Problem</th><th>Hunts</th><th>Open since</th><th>Last seen</th><th></th></tr></thead>
+        <tbody id="dh_findings"></tbody>
+      </table>
+      <div id="dh_pending_block" class="d-none">
+        <h3>Waiting for a second run</h3>
+        <p class="dh-meta text-muted">A query error is often a rate limit or timeout that clears on its own; it opens only when two runs in a row hit it.</p>
+        <table class="table">
+          <thead><tr><th>Severity</th><th>Source</th><th>Problem</th><th>First seen</th></tr></thead>
+          <tbody id="dh_pending"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="dh_tab_senders" role="tabpanel" class="d-none">
+      <p class="dh-meta text-muted mb-2">Every device that sends a feed, judged against its own rhythm: a firewall that sends
+        thousands of events an hour is news after minutes of silence, a switch that logs twice a day only after days.
+        Each row is one sender; each cell is one slot of its events by arrival time. A
+        <span class="dh-pill dh-red"><span class="dh-symbol">▨</span>hatched</span> cell is a slot it should have delivered in and did not.
+        Click a row for its detail. Feeds, keys and tiers are in <code>senders.yaml</code>; overrides there need a reason.</p>
+      <div class="d-flex flex-wrap gap-2 align-items-end mb-3">
+        <div id="dh_feed_chips" class="dh-feeds flex-grow-1"></div>
+        <div class="d-flex gap-1" role="group" aria-label="Fold feeds">
+          <button type="button" class="btn-sm" id="dh_senders_expand">Unfold all</button>
+          <button type="button" class="btn-sm" id="dh_senders_fold">Fold all</button>
+        </div>
+        <div><input type="text" class="form-control" id="dh_sender_q" placeholder="sender…" aria-label="Find a sender"></div>
+      </div>
+      <div id="dh_senders_note" class="dh-meta text-muted"></div>
+      <div id="dh_feeds"></div>
+    </div>
+
+    <div id="dh_tab_parsers" role="tabpanel" class="d-none">
+      <h3>Changes</h3>
+      <p class="dh-meta text-muted">Each change is replayed: events are parsed with the old and the new definition and the fields compared event by event. A hunt is at risk when a field it matches on (<span class="dh-pill dh-red">match</span>) or maps to an observable (<span class="dh-pill dh-amber">observable</span>) changes; a field it only shows (<span class="dh-pill dh-grey">output</span>) costs an alert detail at most.</p>
+      <table class="table">
+        <thead><tr><th>Detected</th><th>Parser</th><th>Change</th><th>Repositories / indexes</th><th>Hunts using a changed field</th><th></th></tr></thead>
+        <tbody id="dh_changes"></tbody>
+      </table>
+      <h3>Watched parsers</h3>
+      <div class="dh-meta text-muted mb-2" id="dh_parsers_note"></div>
+      <table class="table table-hover">
+        <thead><tr><th>Platform</th><th>Parser</th><th>Version</th><th>Type</th><th>Repositories / indexes</th><th>Versions in data</th><th>Last event</th></tr></thead>
+        <tbody id="dh_parsers"></tbody>
+      </table>
+    </div>
+
+    <div id="dh_tab_sources" role="tabpanel" class="d-none">
+      <form class="dh-filters d-flex flex-wrap gap-3 align-items-end mb-2" id="dh_source_filters">
+        <div>
+          <label for="dh_source_status">Status</label>
+          <select class="form-select" id="dh_source_status">
+            <option value="problems" selected>needs attention</option>
+            <option value="">all</option>
+            <option value="healthy">healthy</option>
+            <option value="no_data">no data</option>
+            <option value="field_missing">field missing</option>
+            <option value="insufficient_sample">too few events</option>
+            <option value="delayed">delayed</option>
+            <option value="quiet">quiet</option>
+            <option value="query_error">query error</option>
+          </select>
+        </div>
+        <div>
+          <label for="dh_source_q">Search</label>
+          <input type="text" class="form-control" id="dh_source_q" placeholder="source, hunt…">
+        </div>
+      </form>
+      <p class="dh-meta text-muted" id="dh_sources_note"></p>
+      <table class="table table-hover">
+        <thead><tr><th>Status</th><th>Source</th><th>Recent checks</th><th>Events</th><th>Window</th><th>Hunts</th><th>Findings</th><th></th></tr></thead>
+        <tbody id="dh_sources"></tbody>
+      </table>
+    </div>
+
+    <div id="dh_tab_resolved" role="tabpanel" class="d-none">
+      <p class="dh-meta text-muted">Findings resolved in the last 30 days: two runs in a row checked the source and did not report them.</p>
+      <table class="table">
+        <thead><tr><th>Severity</th><th>Source</th><th>Problem</th><th>Open since</th><th>Resolved</th></tr></thead>
+        <tbody id="dh_resolved"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <dialog id="dh_diff_modal" aria-labelledby="dh_diff_title">
+    <div class="d-flex justify-content-between align-items-center gap-2">
+      <h2 class="mb-0" id="dh_diff_title">Parser diff</h2>
+      <button type="button" id="dh_diff_close" aria-label="Close">✕</button>
+    </div>
+    <pre class="dh-diff" id="dh_diff_body"></pre>
+  </dialog>
+</section>
+{% endblock %}

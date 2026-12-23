@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE data_health.verifications\n             SET status = $2, finished_at = now(), result = $3, error = $4 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "077329d694e84edad1dd6436c1388700310e0b58a08877abc8cc659c39563e46"
+}

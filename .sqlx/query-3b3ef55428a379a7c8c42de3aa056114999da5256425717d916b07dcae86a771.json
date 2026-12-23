@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, origin, taken_at, window_start, window_end, sample_count\n                         FROM data_health.profiles WHERE source_id = $1 ORDER BY taken_at DESC LIMIT 500",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "origin",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "taken_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "taken_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "window_start",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "window_start"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "window_end",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "window_end"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "sample_count",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "sample_count"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "3b3ef55428a379a7c8c42de3aa056114999da5256425717d916b07dcae86a771"
+}

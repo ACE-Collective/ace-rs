@@ -27,6 +27,8 @@ testing = []
 
 [dependencies]
 ace-core = { path = "../ace-core" }
+# Data health's types and lifecycle, whose state the service stores (crate::data_health).
+ace-data-health = { path = "../ace-data-health" }
 ace-pycompat = { path = "../ace-pycompat" }
 ace-results = { path = "../ace-results" }
 # The analyst-edited lists' entries, checked as a module will compile them (PLAN.md 5.14).

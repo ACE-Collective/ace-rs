@@ -11,8 +11,8 @@
 //! Here the server draws each page, every control is a link or a form, and ace3's script's parts are
 //! these:
 //! - `signatures.signatures_hub` (`hub.html`): `GET /signatures`, a tile for each page the viewer may
-//!   open: Samples (`svs_samples`, 7.10 batch 2), YARA QA, Validations (`svs_validations`, batch 3) and
-//!   Tuning (`signature_tuning`, 5.17).
+//!   open: Samples (`svs_samples`, 7.10 batch 2), YARA QA, Validations (`svs_validations`, batch 3),
+//!   Tuning (`signature_tuning`, 5.17), and Data Health and Telemetry (`data_health`).
 //! - `signatures.yara_qa` (`yara_qa.html`): `GET /signatures/yara-qa`, the rules in QA mode and the rules
 //!   with matches kept (`Service::qa_rules`), with ace3's filters as a `GET` form, its search, status,
 //!   matches, sort, descending and page size, and its pages as Previous and Next links. ace3's status
@@ -105,6 +105,18 @@ const YARA_QA: Module = Module {
     href: "/signatures/yara-qa",
     title: "Yara QA Results",
     description: "Browse YARA rules running in QA mode, how often they match, and download the files they matched.",
+};
+
+const DATA_HEALTH: Module = Module {
+    href: "/signatures/data-health",
+    title: "Data Health",
+    description: "Whether the sources hunts read still send data with the fields they use, and whether a parser change altered one.",
+};
+
+const TELEMETRY: Module = Module {
+    href: "/signatures/telemetry",
+    title: "Telemetry",
+    description: "The fields each source and sensor event carries, how that changed, and which hunts read them.",
 };
 
 /// `/signatures`.
@@ -794,7 +806,14 @@ pub(crate) async fn hub(State(gui): State<Gui>, viewer: SignedIn, parts: Parts) 
     render(&HubPage {
         layout: viewer.layout,
         // every page here needs only the area's signature:read
-        modules: vec![SAMPLES, YARA_QA, VALIDATIONS, TUNING],
+        modules: vec![
+            SAMPLES,
+            YARA_QA,
+            VALIDATIONS,
+            TUNING,
+            DATA_HEALTH,
+            TELEMETRY,
+        ],
     })
 }
 

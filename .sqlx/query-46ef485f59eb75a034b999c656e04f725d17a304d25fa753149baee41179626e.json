@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE data_health.verifications SET status = 'queued', started_at = NULL WHERE status = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "46ef485f59eb75a034b999c656e04f725d17a304d25fa753149baee41179626e"
+}

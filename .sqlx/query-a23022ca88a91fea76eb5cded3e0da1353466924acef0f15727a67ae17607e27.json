@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO data_health.runs (checked_at, summary) VALUES ($1, $2)\n             ON CONFLICT (checked_at) DO UPDATE SET summary = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a23022ca88a91fea76eb5cded3e0da1353466924acef0f15727a67ae17607e27"
+}

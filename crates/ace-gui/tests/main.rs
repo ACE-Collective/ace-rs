@@ -14,6 +14,7 @@ mod analysis_views;
 mod analyze_pages;
 mod auth;
 mod common;
+mod data_health;
 mod events;
 mod help;
 mod preferences;

@@ -9,7 +9,8 @@
 //! afterwards, and builds the page's layout. `SignedInActor` does the same authentication without
 //! building the layout, for fragments, event streams, downloads, and redirect-only posts. A Datastar
 //! request (`Datastar-Request: true`) gets 401 instead, as ace3's `reject_unauthenticated_datastar`
-//! does, so the page doesn't morph the login form into itself.
+//! does, so the page doesn't morph the login form into itself. `ScriptActor` is for the JSON routes a
+//! page's own script calls, which answer 401 as JSON.
 
 use std::net::SocketAddr;
 use std::sync::Mutex;
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use ace_service::{Actor, PermissionName, RequestParts, ServiceError, Theme};
 use askama::Template;
+use axum::Json;
 use axum::extract::{ConnectInfo, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -271,6 +273,37 @@ impl FromRequestParts<Gui> for SignedInActor {
             None => Err(sign_in(parts)),
         }
     }
+}
+
+/// A signed-in user on a JSON route that a page's own script calls: signed out is 401 and a refusal
+/// `{"error": ...}`, never a redirect to the login, which a `fetch` would follow to an HTML page.
+pub(crate) struct ScriptActor {
+    pub(crate) actor: Actor,
+}
+
+impl FromRequestParts<Gui> for ScriptActor {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, gui: &Gui) -> Result<Self, Response> {
+        match authenticate(parts, gui).await {
+            Ok(Some(actor)) => Ok(ScriptActor { actor }),
+            Ok(None) => Err(script_refusal(&Failure::new(
+                StatusCode::UNAUTHORIZED,
+                "not authenticated",
+                parts,
+            ))),
+            Err(failure) => Err(script_refusal(&failure)),
+        }
+    }
+}
+
+/// A refusal as a script reads it: the failure's status and `{"error": ...}`.
+pub(crate) fn script_refusal(failure: &Failure) -> Response {
+    (
+        failure.status(),
+        Json(serde_json::json!({"error": failure.message()})),
+    )
+        .into_response()
 }
 
 /// A signed-in user, with the page's layout.

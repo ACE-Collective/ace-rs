@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q.item_id, count(*) AS \"total!\",\n                  count(*) FILTER (WHERE r.disposition = ANY ($2)) AS \"live!\",\n                  COALESCE(array_agg(DISTINCT q.signature_version ORDER BY q.signature_version)\n                               FILTER (WHERE q.signature_version IS NOT NULL), '{}') AS \"versions!\"\n           FROM tuning.requests q JOIN analysis.roots r ON r.id = q.root_id\n           WHERE q.item_id = ANY ($1)\n           GROUP BY q.item_id",
+  "query": "SELECT q.item_id,\n                      count(*) FILTER (WHERE q.monitor IS NOT NULL OR r.disposition = ANY ($3)) AS \"live!\",\n                      max(q.id) FILTER (WHERE q.root_id = $2) AS request,\n                      (array_agg(q.user_id) FILTER (WHERE q.root_id = $2))[1] AS \"user_id?: Uuid\"\n               FROM tuning.requests q LEFT JOIN analysis.roots r ON r.id = q.root_id\n               WHERE q.item_id = ANY ($1)\n               GROUP BY q.item_id",
   "describe": {
     "columns": [
       {
@@ -16,26 +16,27 @@
       },
       {
         "ordinal": 1,
-        "name": "total!",
-        "type_info": "Int8",
-        "origin": "Expression"
-      },
-      {
-        "ordinal": 2,
         "name": "live!",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
+        "ordinal": 2,
+        "name": "request",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
         "ordinal": 3,
-        "name": "versions!",
-        "type_info": "TextArray",
+        "name": "user_id?: Uuid",
+        "type_info": "Uuid",
         "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
         "Int8Array",
+        "Uuid",
         "TextArray"
       ]
     },
@@ -46,5 +47,5 @@
       null
     ]
   },
-  "hash": "f7154537ed1f63cc138824960a808548eba07b86d0f7535df792740a4b41a83c"
+  "hash": "ad997d9af14d6f3466478302b3cd7a11201a0e03c8374880148341b63ece9689"
 }

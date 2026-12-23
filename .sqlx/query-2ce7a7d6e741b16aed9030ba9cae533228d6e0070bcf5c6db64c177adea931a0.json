@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO data_health.verifications (id, kind, target, status, requested_by)\n                         VALUES ($1, $2, $3, 'queued', $4)\n                         ON CONFLICT (kind, target) WHERE status IN ('queued', 'running') DO NOTHING\n                         RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "data_health.verifications",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2ce7a7d6e741b16aed9030ba9cae533228d6e0070bcf5c6db64c177adea931a0"
+}

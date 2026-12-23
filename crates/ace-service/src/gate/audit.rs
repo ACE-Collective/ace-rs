@@ -228,6 +228,14 @@ impl Target {
         }
     }
 
+    /// A data health re-check an analyst asked for.
+    pub(crate) fn data_health_verification(id: Uuid) -> Self {
+        Target {
+            kind: "data_health_verification",
+            id: id.to_string(),
+        }
+    }
+
     /// A signature tuning request, by its id (PLAN.md 5.17).
     pub(crate) fn tuning_request(id: i64) -> Self {
         Target {
@@ -418,6 +426,14 @@ impl Target {
         Target {
             kind: "ai_export",
             id: "alerts".to_owned(),
+        }
+    }
+
+    /// Data health's telemetry the AI investigation API read: a source id, or `sources` or `fields`.
+    pub(crate) fn data_health_telemetry(id: &str) -> Self {
+        Target {
+            kind: "data_health_telemetry",
+            id: id.to_owned(),
         }
     }
 

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM data_health.resolved_findings WHERE resolved_at < now() - interval '30 days'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "d95544c015f711fee567e8498ccebc457868cebf6d5d181b9014b8d4706eb2af"
+}

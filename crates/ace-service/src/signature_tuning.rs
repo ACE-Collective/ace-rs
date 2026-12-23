@@ -168,7 +168,11 @@ pub struct TuningItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuningRequest {
     pub id: i64,
-    pub alert: Uuid,
+    /// None for a monitor's request, which names its monitor instead.
+    pub alert: Option<Uuid>,
+    pub monitor: Option<String>,
+    /// What the monitor saw.
+    pub monitor_reference: Option<String>,
     /// The version that fired on the alert.
     pub signature_version: Option<String>,
     /// The requester's username; None once that user is deleted.
@@ -272,7 +276,8 @@ impl AlertTuningStatus {
 pub struct Withdrawal {
     pub request: i64,
     pub item: i64,
-    pub alert: Uuid,
+    /// None for a monitor's request.
+    pub alert: Option<Uuid>,
     pub signature_uuid: String,
     /// The requester; None once that user is deleted.
     pub requester: Option<Uuid>,
@@ -380,8 +385,9 @@ async fn list(
         ItemRow,
         r#"WITH matched AS (
                SELECT i.*, EXISTS (
-                          SELECT FROM tuning.requests q JOIN analysis.roots r ON r.id = q.root_id
-                          WHERE q.item_id = i.id AND r.disposition = ANY ($1)) AS live
+                          SELECT FROM tuning.requests q LEFT JOIN analysis.roots r ON r.id = q.root_id
+                          WHERE q.item_id = i.id
+                            AND (q.monitor IS NOT NULL OR r.disposition = ANY ($1))) AS live
                FROM tuning.items i
            )
            SELECT i.id AS "id!", i.signature_uuid AS "signature_uuid!", i.signature_family,
@@ -461,10 +467,10 @@ async fn with_counts(
     let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     let mut counts: HashMap<i64, (i64, i64, Vec<String>)> = sqlx::query!(
         r#"SELECT q.item_id, count(*) AS "total!",
-                  count(*) FILTER (WHERE r.disposition = ANY ($2)) AS "live!",
+                  count(*) FILTER (WHERE q.monitor IS NOT NULL OR r.disposition = ANY ($2)) AS "live!",
                   COALESCE(array_agg(DISTINCT q.signature_version ORDER BY q.signature_version)
                                FILTER (WHERE q.signature_version IS NOT NULL), '{}') AS "versions!"
-           FROM tuning.requests q JOIN analysis.roots r ON r.id = q.root_id
+           FROM tuning.requests q LEFT JOIN analysis.roots r ON r.id = q.root_id
            WHERE q.item_id = ANY ($1)
            GROUP BY q.item_id"#,
         &ids,
@@ -538,6 +544,15 @@ struct Requested<'a> {
 
 impl Recorded for Requested<'_> {}
 
+#[derive(Serialize)]
+struct MonitorRequested<'a> {
+    signature_uuid: &'a str,
+    monitor: &'a str,
+    reference: &'a str,
+}
+
+impl Recorded for MonitorRequested<'_> {}
+
 /// A state change's before and after.
 #[derive(Serialize)]
 struct ItemState<'a> {
@@ -561,7 +576,7 @@ impl Recorded for OfSignature<'_> {}
 #[derive(Serialize)]
 struct Withdrawn<'a> {
     item: i64,
-    alert: Uuid,
+    alert: Option<Uuid>,
     signature_uuid: &'a str,
     signature_version: Option<&'a str>,
     requester: Option<Uuid>,
@@ -785,6 +800,101 @@ impl Service {
         Ok(requested)
     }
 
+    /// A monitor's request that one signature be tuned, with no alert (ace3's
+    /// `request_monitor_tuning`): it joins the signature's open item, or opens one, and `comment`
+    /// carries the evidence. `reference` names what the monitor saw; the same monitor and reference
+    /// on the open item writes nothing. Returns the item and whether a request was written. It needs
+    /// `alert:write`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_monitor_tuning(
+        &self,
+        actor: &Actor,
+        signature_uuid: &str,
+        signature_family: Option<&str>,
+        signature_version: Option<&str>,
+        monitor: &str,
+        reference: &str,
+        comment: Option<&str>,
+    ) -> Result<(i64, bool), ServiceError> {
+        for (name, value, limit) in [
+            ("signature", signature_uuid, 36),
+            ("monitor", monitor, 64),
+            ("reference", reference, 255),
+        ] {
+            if value.is_empty() || value.chars().count() > limit {
+                return Err(ServiceError::InvalidRequest(format!(
+                    "a monitor's tuning request needs a {name} of 1 to {limit} characters"
+                )));
+            }
+        }
+        let comment = comment
+            .map(normalize_comment)
+            .filter(|text| !text.is_empty());
+        let comment = comment.as_deref();
+        let user = acting_user(actor).map(|user| user.0);
+        let (item, created) = self
+            .gate
+            .write(actor, "request_monitor_tuning", &ALERT_WRITE, &|tx| {
+                Box::pin(async move {
+                    let item = sqlx::query_scalar!(
+                        r#"INSERT INTO tuning.items (signature_uuid, signature_family, state)
+                           VALUES ($1, $2, 'open')
+                           ON CONFLICT (signature_uuid) WHERE state IN ('open', 'in_progress')
+                           DO UPDATE SET signature_uuid = EXCLUDED.signature_uuid
+                           RETURNING id"#,
+                        signature_uuid,
+                        signature_family,
+                    )
+                    .fetch_one(tx.conn())
+                    .await?;
+                    let written = sqlx::query!(
+                        r#"INSERT INTO tuning.requests
+                               (item_id, signature_uuid, signature_version, user_id, comment, monitor,
+                                monitor_reference)
+                           VALUES ($1, $2, $3, $4, $5, $6, $7)
+                           ON CONFLICT (item_id, monitor, monitor_reference) WHERE monitor IS NOT NULL
+                           DO NOTHING"#,
+                        item,
+                        signature_uuid,
+                        signature_version,
+                        user,
+                        comment,
+                        monitor,
+                        reference,
+                    )
+                    .execute(tx.conn())
+                    .await?
+                    .rows_affected();
+                    if written == 0 {
+                        return Ok(Audited::unchanged((item, false)));
+                    }
+                    sqlx::query!(
+                        "UPDATE tuning.items SET last_requested_at = clock_timestamp() WHERE id = $1",
+                        item,
+                    )
+                    .execute(tx.conn())
+                    .await?;
+                    let change = Change::added(
+                        Target::tuning_items(&[item]),
+                        &MonitorRequested { signature_uuid, monitor, reference },
+                    )?;
+                    Ok(Audited::changed((item, true), change))
+                })
+            })
+            .await?;
+        if created {
+            tracing::info!(
+                %actor,
+                signature_uuid,
+                monitor,
+                monitor_reference = reference,
+                tuning_item_id = item,
+                "a monitor requested signature tuning"
+            );
+        }
+        Ok((item, created))
+    }
+
     /// The signatures on an alert, each described by its first detection, with its newest tuning item:
     /// what the alert page's disposition dialog lists (ace3's `signature_tuning_context` and
     /// `alert_tuning_status`). It needs `alert:read`, not `signature:read`: they're signatures on an alert
@@ -965,11 +1075,12 @@ impl Service {
                     let may_write = holds(tx.conn(), actor, &ALERT_WRITE).await?;
                     let may_withdraw_any = holds(tx.conn(), actor, &SIGNATURE_TUNE).await?;
                     let mut rows = sqlx::query!(
-                        r#"SELECT q.id, q.root_id, q.signature_version, q.user_id,
-                                  u.username::text AS "username?", q.requested_at, q.comment,
-                                  COALESCE(r.disposition = ANY ($3), false) AS "live!"
+                        r#"SELECT q.id, q.root_id, q.monitor, q.monitor_reference, q.signature_version,
+                                  q.user_id, u.username::text AS "username?", q.requested_at, q.comment,
+                                  (q.monitor IS NOT NULL OR COALESCE(r.disposition = ANY ($3), false))
+                                      AS "live!"
                            FROM tuning.requests q
-                           JOIN analysis.roots r ON r.id = q.root_id
+                           LEFT JOIN analysis.roots r ON r.id = q.root_id
                            LEFT JOIN service.users u ON u.id = q.user_id
                            WHERE q.item_id = $1 AND ($2::bigint IS NULL OR q.id > $2)
                            ORDER BY q.id
@@ -994,6 +1105,8 @@ impl Service {
                             .map(|row| TuningRequest {
                                 id: row.id,
                                 alert: row.root_id,
+                                monitor: row.monitor,
+                                monitor_reference: row.monitor_reference,
                                 signature_version: row.signature_version,
                                 requested_by: row.username,
                                 requested_at: row.requested_at,
@@ -1236,7 +1349,7 @@ impl Service {
             %actor,
             tuning_request_id = request,
             tuning_item_id = withdrawal.item,
-            alert_uuid = %withdrawal.alert,
+            alert_uuid = withdrawal.alert.map(tracing::field::display),
             signature_uuid = %withdrawal.signature_uuid,
             requester_user_id = ?withdrawal.requester,
             item_closed = withdrawal.closed,
@@ -1281,10 +1394,11 @@ async fn alert_statuses(
     let mut by_item: HashMap<i64, (i64, Option<i64>, Option<Uuid>)> = HashMap::new();
     if !active.is_empty() {
         for row in sqlx::query!(
-            r#"SELECT q.item_id, count(*) FILTER (WHERE r.disposition = ANY ($3)) AS "live!",
+            r#"SELECT q.item_id,
+                      count(*) FILTER (WHERE q.monitor IS NOT NULL OR r.disposition = ANY ($3)) AS "live!",
                       max(q.id) FILTER (WHERE q.root_id = $2) AS request,
                       (array_agg(q.user_id) FILTER (WHERE q.root_id = $2))[1] AS "user_id?: Uuid"
-               FROM tuning.requests q JOIN analysis.roots r ON r.id = q.root_id
+               FROM tuning.requests q LEFT JOIN analysis.roots r ON r.id = q.root_id
                WHERE q.item_id = ANY ($1)
                GROUP BY q.item_id"#,
             &active,

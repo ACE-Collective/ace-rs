@@ -54,6 +54,9 @@
 //!   `signatures/hub.html` and `yara_qa.html`: the YARA QA rules, their versions and kept files, the
 //!   links to the API's downloads, and purges with a confirm page, over the `yara_qa` service. The base
 //!   layout links to it for whoever holds `signature:read`.
+//! - `data_health`: the signatures area's Data Health and Telemetry pages under `signature:read`,
+//!   ace3's data health integration's pages, and the JSON routes their scripts call, over the
+//!   `data_health` service.
 //! - `svs_samples`: the signatures area's samples pages (PLAN.md 7.10 batch 2), ace3's `samples.html`,
 //!   `_samples_page.html` and `sample_detail.html`: the samples with their filters and sorts, a sample with
 //!   its captures and verdicts, relabel, reset, confirm, retire, and a deletion behind a confirm, over the
@@ -128,6 +131,7 @@ pub mod cache;
 mod casefile;
 pub mod cli;
 pub mod commonalities;
+pub mod data_health;
 pub mod detection;
 mod disposition;
 pub mod events;
@@ -591,6 +595,56 @@ impl Gui {
             .route(
                 "/signatures/yara-qa/matches/{id}",
                 get(signatures::match_page),
+            )
+            .route("/signatures/data-health", get(data_health::data_health))
+            .route(
+                "/signatures/data-health/api/dashboard",
+                get(data_health::dashboard),
+            )
+            .route(
+                "/signatures/data-health/api/sources",
+                get(data_health::sources),
+            )
+            .route(
+                "/signatures/data-health/api/senders",
+                get(data_health::senders),
+            )
+            .route(
+                "/signatures/data-health/api/history",
+                get(data_health::history),
+            )
+            .route(
+                "/signatures/data-health/api/parsers/changes/{id}/diff",
+                get(data_health::parser_diff),
+            )
+            .route(
+                "/signatures/data-health/api/verifications",
+                post(data_health::request_verification),
+            )
+            .route(
+                "/signatures/data-health/api/verifications/{id}",
+                get(data_health::verification),
+            )
+            .route(
+                "/signatures/data-health/api/tuning-requests",
+                post(data_health::send_to_tuning),
+            )
+            .route("/signatures/telemetry", get(data_health::telemetry))
+            .route(
+                "/signatures/telemetry/api/sources",
+                get(data_health::telemetry_sources),
+            )
+            .route(
+                "/signatures/telemetry/api/source",
+                get(data_health::telemetry_source),
+            )
+            .route(
+                "/signatures/telemetry/api/field-history",
+                get(data_health::field_history),
+            )
+            .route(
+                "/signatures/telemetry/api/fields",
+                get(data_health::search_fields),
             )
             .route("/signatures/samples", get(svs_samples::samples))
             .route("/signatures/validations", get(svs_validations::validations))

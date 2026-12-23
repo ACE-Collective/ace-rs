@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT finding AS \"finding: Json<Value>\" FROM data_health.findings",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "finding: Json<Value>",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.findings",
+            "name": "finding"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b4d75d09c49c6409ed8e511cbef708595299c78c83cf801e2b06bc8609c10394"
+}

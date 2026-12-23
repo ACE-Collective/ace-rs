@@ -30,7 +30,7 @@
     <tbody>
       {%- for row in rows %}
       <tr>
-        <td><a href="{{ row.alert_href }}"><code>{{ row.alert }}</code></a></td>
+        <td>{% if row.alert_href.is_empty() %}<span class="qa-text">{{ row.alert }}</span>{% else %}<a href="{{ row.alert_href }}"><code>{{ row.alert }}</code></a>{% endif %}</td>
         <td class="qa-text">{{ row.version }}</td>
         <td class="qa-text">{{ row.requested_by }}</td>
         <td class="nowrap">{{ row.requested_at }}</td>

@@ -193,6 +193,9 @@ pub struct Overlay {
     /// The collectors' sections (PLAN.md 6.1), by collector name. `ace collect <name>` reads its own;
     /// nothing else does.
     pub collectors: BTreeMap<String, CollectorSection>,
+    /// Data health (`ace data-health`, `ace_app::App::data_health`): its checkout, schedule and the
+    /// site plugins' settings. Nothing else reads it.
+    pub data_health: DataHealthSection,
     /// The shared connections (`crate::connections`), by name.
     pub connections: BTreeMap<String, crate::connections::ConnectionSection>,
     /// The correlation command types' entries, by type name: the connections each binds. `ace
@@ -391,6 +394,33 @@ pub struct QuerySourceSection {
 pub struct CommandTypeSection {
     /// The type's slots, each bound to a connection (`crate::connections`).
     pub connections: BTreeMap<String, String>,
+}
+
+/// `ace data-health`'s settings, ace3's `service_data_health:`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DataHealthSection {
+    /// The signatures checkout, whose hunts, docs and `analyst_data/data_health` it reads.
+    pub signatures: Option<std::path::PathBuf>,
+    /// The least severe finding tracked from run to run: critical, warning (the default) or info.
+    pub track_severity: Option<String>,
+    /// Hours between reminders for a finding still critical (24).
+    pub reminder_hours: Option<u64>,
+    /// Minutes between the starts of full checks (180).
+    pub check_interval_minutes: Option<u64>,
+    pub check_timeout_minutes: Option<u64>,
+    /// When the checkout changed, a check is due this long after the last one began (30); 0 turns
+    /// this off.
+    pub check_on_change_minutes: Option<u64>,
+    /// Minutes between the runs of each parser watch (60).
+    pub parsers_interval_minutes: Option<u64>,
+    pub parsers_timeout_minutes: Option<u64>,
+    /// Parsers whose sample events are (re)pinned per run, beyond changed ones (15).
+    pub pins_per_run: Option<u64>,
+    /// Parser platforms not to watch.
+    pub disabled_parsers: Vec<String>,
+    /// The site plugins' settings, as the site's `App::data_health` factory reads them.
+    pub plugins: BTreeMap<String, String>,
 }
 
 /// What the overlay says about one collector (PLAN.md 6.1). Each field left out keeps its default,
@@ -1763,6 +1793,8 @@ impl Overlay {
             analysis_cache: AnalysisCacheSection::default(),
             // a collector is a process of the `ace` binary, never a pool's
             collectors: BTreeMap::new(),
+            // `ace data-health` is a process of the `ace` binary too
+            data_health: DataHealthSection::default(),
             // what its modules and handlers bind is checked when it builds them
             connections: self.connections.clone(),
             // the hunter and `ace serve` build the command types

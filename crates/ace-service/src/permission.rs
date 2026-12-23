@@ -201,6 +201,9 @@ pub const AI_ALERT: PermissionName = PermissionName::known("ai", "alert");
 /// List the AI investigation API's backends and which of them the key reaches. ace3 asks only for a
 /// valid key; ace-rs has no route but the ping that asks for no permission.
 pub const AI_BACKENDS: PermissionName = PermissionName::known("ai", "backends");
+/// Read data health's telemetry (the measured fields of every source) through the AI investigation API:
+/// ace3's `ai:data_health`.
+pub const AI_DATA_HEALTH: PermissionName = PermissionName::known("ai", "data_health");
 /// Read an event through the AI investigation API: ace3's `ai:event`.
 pub const AI_EVENT: PermissionName = PermissionName::known("ai", "event");
 /// Export every alert with its observables, detections and events through the AI investigation API:
@@ -360,6 +363,10 @@ pub static CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         name: AI_BACKENDS,
         description: "List the AI investigation API's query backends and which of them the key reaches.",
+    },
+    CatalogEntry {
+        name: AI_DATA_HEALTH,
+        description: "Read data health's telemetry through the AI investigation API.",
     },
     CatalogEntry {
         name: AI_EVENT,

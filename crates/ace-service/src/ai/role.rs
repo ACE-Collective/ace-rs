@@ -24,7 +24,15 @@ use ace_core::db::{Db, DbError};
 pub const ROLE: &str = "ace_rs_ai";
 
 /// The schemas the role may use.
-pub const SCHEMAS: &[&str] = &["ai", "analysis", "events", "search", "service", "svs"];
+pub const SCHEMAS: &[&str] = &[
+    "ai",
+    "analysis",
+    "data_health",
+    "events",
+    "search",
+    "service",
+    "svs",
+];
 
 const READ: &[&str] = &["SELECT"];
 const KEEP: &[&str] = &["DELETE", "INSERT", "SELECT", "UPDATE"];
@@ -43,6 +51,13 @@ pub const GRANTED: &[(&str, &[&str])] = &[
     ("analysis.relationships", READ),
     ("analysis.results", READ),
     ("analysis.roots", READ),
+    // data health's telemetry and last report
+    ("data_health.documents", READ),
+    ("data_health.field_notes", READ),
+    ("data_health.field_uses", READ),
+    ("data_health.fields", READ),
+    ("data_health.profiles", READ),
+    ("data_health.sources", READ),
     // events
     ("events.campaigns", READ),
     ("events.event_alerts", READ),

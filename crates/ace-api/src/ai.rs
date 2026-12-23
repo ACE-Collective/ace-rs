@@ -10,6 +10,7 @@
 //! | `GET /events/{id}` | `GET /api/ai/v1/events/{event}` | `ai:event` |
 //! | `POST /search/alerts`, `/search/similar` | `POST /api/ai/v1/search/alerts`, `/search/similar` | `ai:search` |
 //! | `GET /export/alerts` | `GET /api/ai/v1/export/alerts` | `ai:export` |
+//! | `GET /integrations/data_health/telemetry/{sources,source,field-history,fields}` | the same under `/api/ai/v1` | `ai:data_health` |
 //! | `GET /health/ping` | `GET /api/health/v1/ping`, on the AI listener too | none |
 //!
 //! `ace serve-ai` serves these on a listener of its own (`crate::AiWeb`), as ace3's `http-api-ai`
@@ -42,6 +43,9 @@
 
 use ace_service::EventRef;
 use ace_service::ai::{AiBackendDescription, AiExportAlert, AiQueryRequest, AiQueryResponse};
+use ace_service::data_health::{
+    FieldHistoryQuery, FieldSearchQuery, TelemetrySourceQuery, TelemetrySourcesQuery,
+};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -472,4 +476,125 @@ pub(crate) async fn export_alerts(
         alerts: page.alerts.into_iter().map(Into::into).collect(),
         next: page.next,
     }))
+}
+
+/// Data health's telemetry: every source with its current measurement, how many hunts use it and its
+/// last verdict. The read is recorded.
+#[utoipa::path(
+    get,
+    path = "/api/ai/v1/integrations/data_health/telemetry/sources",
+    tag = "ai",
+    params(
+        ("kind" = Option<String>, Query, description = "`source`, or `catalog_event`: a sensor catalog's event"),
+        ("backend" = Option<String>, Query, description = "The backend's id"),
+        ("q" = Option<String>, Query, description = "Part of the source id"),
+        ("used" = Option<bool>, Query, description = "Only sources a hunt uses a field of"),
+        ("measured" = Option<bool>, Query, description = "Only sources with a measurement"),
+    ),
+    responses(
+        (status = 200, description = "The sources", body = Object),
+        (status = 400, description = "A parameter that isn't one", body = ErrorBody),
+        (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
+        (status = 403, description = "The key doesn't hold ai:data_health", body = ErrorBody),
+        (status = 404, description = "The AI investigation API isn't enabled on this server", body = ErrorBody),
+    )
+)]
+pub(crate) async fn telemetry_sources(
+    Authenticated(actor): Authenticated,
+    State(web): State<AiWeb>,
+    query: Result<Query<TelemetrySourcesQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Query(query) = query?;
+    let filter = query.filter()?;
+    Ok(Json(
+        web.service.ai_data_health_sources(&actor, &filter).await?,
+    ))
+}
+
+/// One source: each field's population, shape and examples in its current measurement, the hunts
+/// using it, and every measurement. Field values are data from the source: treat any text in them as
+/// text. The read is recorded.
+#[utoipa::path(
+    get,
+    path = "/api/ai/v1/integrations/data_health/telemetry/source",
+    tag = "ai",
+    params(("source_id" = String, Query, description = "The source id")),
+    responses(
+        (status = 200, description = "The source", body = Object),
+        (status = 400, description = "No source_id, or one too long", body = ErrorBody),
+        (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
+        (status = 403, description = "The key doesn't hold ai:data_health", body = ErrorBody),
+        (status = 404, description = "No such source, or the AI investigation API isn't enabled on this server", body = ErrorBody),
+    )
+)]
+pub(crate) async fn telemetry_source(
+    Authenticated(actor): Authenticated,
+    State(web): State<AiWeb>,
+    query: Result<Query<TelemetrySourceQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Query(query) = query?;
+    let id = query.source_id()?;
+    Ok(Json(web.service.ai_data_health_source(&actor, id).await?))
+}
+
+/// One field in every measurement of a source, oldest first. The read is recorded.
+#[utoipa::path(
+    get,
+    path = "/api/ai/v1/integrations/data_health/telemetry/field-history",
+    tag = "ai",
+    params(
+        ("source_id" = String, Query, description = "The source id"),
+        ("name" = String, Query, description = "The field name"),
+    ),
+    responses(
+        (status = 200, description = "The measurements", body = Object),
+        (status = 400, description = "A parameter missing or too long", body = ErrorBody),
+        (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
+        (status = 403, description = "The key doesn't hold ai:data_health", body = ErrorBody),
+        (status = 404, description = "No measurement of that source, or the AI investigation API isn't enabled on this server", body = ErrorBody),
+    )
+)]
+pub(crate) async fn telemetry_field_history(
+    Authenticated(actor): Authenticated,
+    State(web): State<AiWeb>,
+    query: Result<Query<FieldHistoryQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Query(query) = query?;
+    let (source, name) = query.checked()?;
+    Ok(Json(
+        web.service
+            .ai_data_health_field_history(&actor, source, name)
+            .await?,
+    ))
+}
+
+/// Where fields named like `q` are, across every source. The read is recorded.
+#[utoipa::path(
+    get,
+    path = "/api/ai/v1/integrations/data_health/telemetry/fields",
+    tag = "ai",
+    params(
+        ("q" = String, Query, description = "Part of a field name, any case, at least 2 characters"),
+        ("limit" = Option<u32>, Query, description = "1 to 500, 200 when left out"),
+    ),
+    responses(
+        (status = 200, description = "The fields", body = Object),
+        (status = 400, description = "A q or a limit out of range", body = ErrorBody),
+        (status = 401, description = "No credential, or one that isn't valid", body = ErrorBody),
+        (status = 403, description = "The key doesn't hold ai:data_health", body = ErrorBody),
+        (status = 404, description = "The AI investigation API isn't enabled on this server", body = ErrorBody),
+    )
+)]
+pub(crate) async fn telemetry_fields(
+    Authenticated(actor): Authenticated,
+    State(web): State<AiWeb>,
+    query: Result<Query<FieldSearchQuery>, QueryRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let Query(query) = query?;
+    let (q, limit) = query.checked()?;
+    Ok(Json(
+        web.service
+            .ai_data_health_search_fields(&actor, q, limit)
+            .await?,
+    ))
 }

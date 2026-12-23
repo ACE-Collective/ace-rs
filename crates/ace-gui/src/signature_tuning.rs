@@ -308,9 +308,20 @@ pub struct RequestRow {
 }
 
 pub fn request_row(request: &TuningRequest) -> RequestRow {
+    let (alert, alert_href) = match request.alert {
+        Some(alert) => (alert.to_string(), format!("/alerts/{alert}")),
+        None => (
+            format!(
+                "monitor {}: {}",
+                request.monitor.as_deref().unwrap_or(""),
+                request.monitor_reference.as_deref().unwrap_or("")
+            ),
+            String::new(),
+        ),
+    };
     RequestRow {
-        alert: request.alert.to_string(),
-        alert_href: format!("/alerts/{}", request.alert),
+        alert,
+        alert_href,
         version: request.signature_version.clone().unwrap_or_default(),
         requested_by: request
             .requested_by

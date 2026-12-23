@@ -19,7 +19,10 @@ svs = ["ace-yara/rules-profiling"]
 [dependencies]
 ace-api = { path = "../ace-api" }
 ace-core = { path = "../ace-core" }
+# `ace data-health`'s engine.
+ace-data-health = { path = "../ace-data-health" }
 ace-gui = { path = "../ace-gui" }
+hex = "0.4.3"
 ace-hunt = { path = "../ace-hunt" }
 # The hunter (PLAN.md 6.4): the Splunk client it searches with, and the email module's port of
 # Python's parseaddr, which ace3's email_address observables normalize with.

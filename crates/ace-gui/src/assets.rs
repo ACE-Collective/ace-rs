@@ -160,6 +160,34 @@ pub(crate) static DISPOSITION_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
 pub(crate) static BASE_STYLE: LazyLock<Asset> =
     LazyLock::new(|| Asset::stylesheet("base", include_bytes!("../static/base.css")));
 
+/// The Data Health and Telemetry pages' (`crate::data_health`) stylesheet and scripts; only they
+/// load them.
+pub(crate) static DATA_HEALTH_STYLE: LazyLock<Asset> =
+    LazyLock::new(|| Asset::stylesheet("data_health", include_bytes!("../static/data_health.css")));
+
+fn script(stem: &str, bytes: &'static [u8]) -> Asset {
+    Asset::new(stem, "js", bytes, "text/javascript; charset=utf-8")
+}
+
+pub(crate) static DH_COMMON_SCRIPT: LazyLock<Asset> =
+    LazyLock::new(|| script("dh_common", include_bytes!("../static/dh_common.js")));
+
+pub(crate) static DH_CHARTS_SCRIPT: LazyLock<Asset> =
+    LazyLock::new(|| script("dh_charts", include_bytes!("../static/dh_charts.js")));
+
+pub(crate) static DATA_HEALTH_SCRIPT: LazyLock<Asset> =
+    LazyLock::new(|| script("data_health", include_bytes!("../static/data_health.js")));
+
+pub(crate) static SORT_FILTER_TABLE_SCRIPT: LazyLock<Asset> = LazyLock::new(|| {
+    script(
+        "sort_filter_table",
+        include_bytes!("../static/sort_filter_table.js"),
+    )
+});
+
+pub(crate) static TELEMETRY_SCRIPT: LazyLock<Asset> =
+    LazyLock::new(|| script("telemetry", include_bytes!("../static/telemetry.js")));
+
 /// Classic and shared pages.
 pub(crate) static STYLESHEET: LazyLock<Asset> =
     LazyLock::new(|| Asset::stylesheet("ace", include_bytes!("../static/ace.css")));
@@ -181,6 +209,12 @@ pub fn asset_named(name: &str) -> Option<&'static Asset> {
         &*WORKBENCH_SCRIPT,
         &*CASEFILE_SCRIPT,
         &*CONSOLE_SCRIPT,
+        &*DATA_HEALTH_STYLE,
+        &*DH_COMMON_SCRIPT,
+        &*DH_CHARTS_SCRIPT,
+        &*DATA_HEALTH_SCRIPT,
+        &*SORT_FILTER_TABLE_SCRIPT,
+        &*TELEMETRY_SCRIPT,
     ]
     .into_iter()
     .find(|asset| asset.name == name)

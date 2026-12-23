@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE data_health.sources SET in_docs = false",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "018b274c25e42355485643282ca9ce9e2cbcc8d08fe68a72b6906445d70f2ebb"
+}

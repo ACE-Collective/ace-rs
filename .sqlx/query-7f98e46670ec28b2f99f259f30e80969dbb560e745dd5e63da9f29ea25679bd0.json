@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE data_health.fields SET detail = NULL WHERE detail IS NOT NULL AND profile_id IN (\n                 SELECT id FROM data_health.profiles WHERE origin = 'check' AND taken_at < now() - interval '7 days'\n                 AND taken_at > now() - interval '14 days')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "7f98e46670ec28b2f99f259f30e80969dbb560e745dd5e63da9f29ea25679bd0"
+}

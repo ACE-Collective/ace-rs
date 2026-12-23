@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT finding FROM data_health.findings WHERE id = $1 AND status = 'open'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "finding",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.findings",
+            "name": "finding"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f142210c7e7fcb56f667834a2b159944f9a5096245cb0b9f23eac702f7da613a"
+}

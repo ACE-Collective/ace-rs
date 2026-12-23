@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO data_health.sent (key, detail) VALUES ($1, $2)\n             ON CONFLICT (key) DO UPDATE SET sent_at = now(), detail = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6827d6378165c16c8b2ce75f789d9cc3dd187a11c1f018d6fd5ccd40770a1be7"
+}

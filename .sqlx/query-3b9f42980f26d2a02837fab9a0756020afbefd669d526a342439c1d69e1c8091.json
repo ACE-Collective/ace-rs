@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO data_health.jobs (job, last_started, inputs) VALUES ($1, now(), $2)\n             ON CONFLICT (job) DO UPDATE SET last_started = now(), inputs = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3b9f42980f26d2a02837fab9a0756020afbefd669d526a342439c1d69e1c8091"
+}

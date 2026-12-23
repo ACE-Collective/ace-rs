@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.source_id AS \"source_id!\", f.name, f.populated, f.shape, f.detail,\n                                  c.taken_at AS \"taken_at!\"\n                           FROM data_health.fields f\n                           JOIN (SELECT DISTINCT ON (source_id) id, source_id, taken_at FROM data_health.profiles\n                                 ORDER BY source_id, (sample_count >= $2) DESC, taken_at DESC) c ON c.id = f.profile_id\n                           WHERE position(lower($1) IN lower(f.name)) > 0\n                           ORDER BY lower(f.name), c.source_id LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_id!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.fields",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "populated",
+        "type_info": "Float8",
+        "origin": {
+          "Table": {
+            "table": "data_health.fields",
+            "name": "populated"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "shape",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.fields",
+            "name": "shape"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "detail",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.fields",
+            "name": "detail"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "taken_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "taken_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "127bded7d8ecfece1bdb6f65e14526ff93aa36b815ea475379bd5eb3f5dec9b4"
+}

@@ -548,15 +548,15 @@ async fn an_actor_with_no_grants_is_refused_every_write() {
         "SELECT count(*) FROM service.permissions
          WHERE component IS NULL
             OR (component NOT IN ('bootstrap', 'hunter', 'alert_routing', 'search_indexer', 'ai_api',
-                                  'collector', 'export')
+                                  'collector', 'export', 'data_health')
                 AND component NOT LIKE 'scheduler:%')",
     )
     .fetch_one(db.pool())
     .await
     .expect("counts");
     // the migrations' grants are the bootstrap's, the hunter's, the scheduler's tasks', alert
-    // routing's, the search indexer's, the AI API's reads, every collector's and every detection
-    // export's (0022, 0034, 0036, 0050, 0061, 0062, 0074, 0085, 0086)
+    // routing's, the search indexer's, the AI API's reads, every collector's, every detection
+    // export's and data health's (0022, 0034, 0036, 0050, 0061, 0062, 0074, 0085, 0086, 0122)
     assert_eq!(rows, 0, "nothing was granted, and no admin was seeded");
 }
 

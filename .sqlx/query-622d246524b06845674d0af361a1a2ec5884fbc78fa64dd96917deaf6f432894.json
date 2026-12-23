@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT source_id, backend, kind, scope, query_scope, doc_path, context, meta, in_docs\n                         FROM data_health.sources WHERE source_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "backend",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "backend"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "scope",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "query_scope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "query_scope"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "doc_path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "doc_path"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "context",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "context"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "meta",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "meta"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "in_docs",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "in_docs"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "622d246524b06845674d0af361a1a2ec5884fbc78fa64dd96917deaf6f432894"
+}

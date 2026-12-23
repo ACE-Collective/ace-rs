@@ -1132,6 +1132,24 @@ pub(crate) const TUNING_STATE: &str = "/api/signature-tuning/v1/items/{id}/state
 
 pub(crate) const TUNING_WITHDRAW: &str = "/api/signature-tuning/v1/requests/{id}";
 
+pub(crate) const DH_DASHBOARD: &str = "/api/data-health/v1/dashboard";
+pub(crate) const DH_SOURCES: &str = "/api/data-health/v1/sources";
+pub(crate) const DH_SENDERS: &str = "/api/data-health/v1/senders";
+pub(crate) const DH_HISTORY: &str = "/api/data-health/v1/history";
+pub(crate) const DH_DIFF: &str = "/api/data-health/v1/parsers/changes/{id}/diff";
+pub(crate) const DH_VERIFICATIONS: &str = "/api/data-health/v1/verifications";
+pub(crate) const DH_VERIFICATION: &str = "/api/data-health/v1/verifications/{id}";
+pub(crate) const DH_TUNING: &str = "/api/data-health/v1/tuning-requests";
+pub(crate) const DH_TELEMETRY: &str = "/api/data-health/v1/telemetry/sources";
+pub(crate) const DH_SOURCE: &str = "/api/data-health/v1/telemetry/source";
+pub(crate) const DH_FIELD_HISTORY: &str = "/api/data-health/v1/telemetry/field-history";
+pub(crate) const DH_FIELDS: &str = "/api/data-health/v1/telemetry/fields";
+pub(crate) const AI_DH_SOURCES: &str = "/api/ai/v1/integrations/data_health/telemetry/sources";
+pub(crate) const AI_DH_SOURCE: &str = "/api/ai/v1/integrations/data_health/telemetry/source";
+pub(crate) const AI_DH_FIELD_HISTORY: &str =
+    "/api/ai/v1/integrations/data_health/telemetry/field-history";
+pub(crate) const AI_DH_FIELDS: &str = "/api/ai/v1/integrations/data_health/telemetry/fields";
+
 pub(crate) const OTHER_PASSWORD: &str = "a different long passphrase";
 
 /// A route with its `{...}` filled: a crash's `{id}` is a task's, which `observable` stands in for, since a
@@ -1145,6 +1163,15 @@ pub(crate) fn fill(route: &str, id: Uuid, observable: i64) -> String {
     }
     if route == COMMENTS {
         return format!("{COMMENTS}?type=fqdn&value=a.example");
+    }
+    if route == DH_SOURCE || route == AI_DH_SOURCE {
+        return format!("{route}?source_id=x");
+    }
+    if route == DH_FIELD_HISTORY || route == AI_DH_FIELD_HISTORY {
+        return format!("{route}?source_id=x&name=y");
+    }
+    if route == DH_FIELDS || route == AI_DH_FIELDS {
+        return format!("{route}?q=xy");
     }
     if route == EVENT_CSV {
         return format!("{EVENT_CSV}?ids=1");
@@ -1299,6 +1326,8 @@ pub(crate) fn good_body(route: &str) -> Send {
             {"remediator": "test", "observable_type": "test", "observable_value": "SUCCESS"},
         ]})),
         SAMPLE_LABEL => Send::Json(json!({"verdict": "fp"})),
+        DH_VERIFICATIONS => Send::Json(json!({"kind": "source", "target": "refused"})),
+        DH_TUNING => Send::Json(json!({"kind": "finding", "problem_id": "x", "hunt_uuid": "x"})),
         SAMPLE_RETIREMENT | SAMPLE_FILE => Send::Json(json!({"reason": "refused"})),
         VALIDATIONS => Send::Json(validation_body(&"b".repeat(40))),
         COLLECTIONS => Send::Json(json!({
@@ -1329,7 +1358,7 @@ pub(crate) async fn refuses_without_a_credential_or_a_permission(
         .map(|(method, route, _)| (method, route))
         .filter(|route| !public.contains(route))
         .collect();
-    assert_eq!(routes.len(), 268, "{routes:?}");
+    assert_eq!(routes.len(), 284, "{routes:?}");
     for (method, route) in routes {
         let method: Method = method.to_uppercase().parse().expect("a method");
         let path = fill(&route, id, file);

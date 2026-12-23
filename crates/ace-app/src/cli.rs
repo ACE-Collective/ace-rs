@@ -45,6 +45,13 @@ enum Command {
     /// Run the hunts in the signatures checkout on their schedules and submit what they find
     /// (`ACE_RS_HUNTER` names its configuration).
     Hunter,
+    /// Run data health until a stop: the scheduled parser watches and health checks, and the
+    /// verifications analysts ask for (the overlay's `data_health:` section).
+    DataHealth {
+        /// Run every job once now, whatever the schedule, then exit.
+        #[arg(long)]
+        once: bool,
+    },
     /// Hunts run by hand, with the hunter's configuration (`ACE_RS_HUNTER`) and credentials.
     #[command(subcommand)]
     Hunt(crate::hunt::HuntCommand),
@@ -151,6 +158,7 @@ fn refusal(command: &Command) -> (&'static str, &'static str) {
         Command::Serve { .. } => ("serve", "it's the service itself, not a command"),
         Command::ServeAi => ("serve-ai", "it's a service of its own, not a command"),
         Command::Hunter => ("hunter", "it's a service of its own, not a command"),
+        Command::DataHealth { .. } => ("data-health", "it's a service of its own, not a command"),
         Command::Hunt(_) => (
             "hunt",
             "it reads a signatures checkout on the node and holds the hunter's credentials, and a \
@@ -225,6 +233,7 @@ pub fn main(app: &App) -> ExitCode {
             .and_then(|mode| crate::serve::run(app, mode, &mut telemetry)),
         Command::ServeAi => crate::serve_ai::run(app, &mut telemetry),
         Command::Hunter => crate::hunter::run(app, &mut telemetry),
+        Command::DataHealth { once } => crate::data_health::run(app, once, &mut telemetry),
         Command::Hunt(command) => crate::hunt::run(app, command),
         Command::Collect { name } => crate::collector::run(app, &name, &mut telemetry),
         Command::Export { name, once, force } => {

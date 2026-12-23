@@ -83,6 +83,7 @@ version = "0.1.0"
 dependencies = [
  "ace-api",
  "ace-core",
+ "ace-data-health",
  "ace-gui",
  "ace-hunt",
  "ace-mod-dns",
@@ -106,6 +107,7 @@ dependencies = [
  "chrono-tz",
  "clap",
  "croner",
+ "hex",
  "hickory-proto",
  "rcgen",
  "reqwest",
@@ -170,6 +172,24 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "ace-data-health"
+version = "0.1.0"
+dependencies = [
+ "ace-hunt",
+ "chrono",
+ "futures-util",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha1",
+ "similar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -994,6 +1014,7 @@ name = "ace-service"
 version = "0.1.0"
 dependencies = [
  "ace-core",
+ "ace-data-health",
  "ace-pycompat",
  "ace-results",
  "ace-sdk",

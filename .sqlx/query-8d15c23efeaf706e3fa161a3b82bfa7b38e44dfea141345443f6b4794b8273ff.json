@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO data_health.fields (profile_id, name, populated, distinct_count, shape, detail)\n           SELECT $1, f.name, f.populated, f.distinct_count, f.shape, f.detail\n           FROM unnest($2::text[], $3::float8[], $4::bigint[], $5::text[], $6::jsonb[])\n                AS f (name, populated, distinct_count, shape, detail)\n           ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "Float8Array",
+        "Int8Array",
+        "TextArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8d15c23efeaf706e3fa161a3b82bfa7b38e44dfea141345443f6b4794b8273ff"
+}

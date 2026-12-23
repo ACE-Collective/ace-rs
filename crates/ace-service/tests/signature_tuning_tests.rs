@@ -507,6 +507,33 @@ pub(crate) async fn request_signature_tuning_records_its_row(db: &Db) -> String 
     row.action
 }
 
+pub(crate) async fn request_monitor_tuning_records_its_row(db: &Db) -> String {
+    let service = service(db);
+    let actor = admin(db).await;
+    let (item, created) = service
+        .request_monitor_tuning(
+            &actor,
+            SIG_C,
+            Some("hunt"),
+            None,
+            "data_health",
+            "finding:audit",
+            None,
+        )
+        .await
+        .expect("requests");
+    assert!(created);
+    let row = last_audit(db).await;
+    assert_eq!(row.target, ("tuning_items".to_owned(), item.to_string()));
+    assert_eq!(
+        row.after,
+        Some(serde_json::json!({
+            "signature_uuid": SIG_C, "monitor": "data_health", "reference": "finding:audit",
+        }))
+    );
+    row.action
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_is_logged_with_its_ids() {
     let test_db = TestDb::new().await;
@@ -1324,7 +1351,7 @@ async fn the_requester_withdraws_their_own_request() {
     assert_eq!((after.state, withdrawal.closed), (TuningState::Open, false));
     assert_eq!(
         (withdrawal.alert, withdrawal.requester),
-        (mine, Some(actor_id(&me).0))
+        (Some(mine), Some(actor_id(&me).0))
     );
     assert!(times_of(db, item).await.1 > updated_at);
     assert_eq!(after.total_requests, 1);
@@ -1624,6 +1651,22 @@ pub(crate) async fn attempts_with_the_audit_broken(
             "withdraw_signature_tuning_request",
             service
                 .withdraw_signature_tuning_request(actor, request)
+                .await
+                .map(|_| ())
+                .expect_err("refused"),
+        ),
+        (
+            "request_monitor_tuning",
+            service
+                .request_monitor_tuning(
+                    actor,
+                    SIG_C,
+                    None,
+                    None,
+                    "data_health",
+                    "finding:broken",
+                    None,
+                )
                 .await
                 .map(|_| ())
                 .expect_err("refused"),
@@ -2050,7 +2093,7 @@ async fn an_items_requests_say_who_may_withdraw_them() {
             .map(|r| (r.alert, r.requested_by, r.live, r.can_withdraw))
             .collect::<Vec<_>>()
     };
-    let row = |alert, by: &str, live, may| (alert, Some(by.to_owned()), live, may);
+    let row = |alert, by: &str, live, may| (Some(alert), Some(by.to_owned()), live, may);
 
     assert_eq!(
         rows(&me).await,
@@ -2090,7 +2133,7 @@ async fn an_items_requests_say_who_may_withdraw_them() {
             second.requests[0].alert,
             second.next_cursor
         ),
-        (mine, theirs, None)
+        (Some(mine), Some(theirs), None)
     );
 
     // a closed item's requests are its history
@@ -2102,4 +2145,52 @@ async fn an_items_requests_say_who_may_withdraw_them() {
             row(theirs, "other", false, false)
         ]
     );
+}
+
+#[tokio::test]
+async fn a_monitors_request_is_live_and_joins_once_per_reference() {
+    let test_db = TestDb::new().await;
+    let db = test_db.db();
+    let service = service(db);
+    let me = analyst(&service, db, "me", &[("signature", "read")]).await;
+    let request = async |reference: &str| {
+        service
+            .request_monitor_tuning(
+                &me,
+                "sig-monitor",
+                Some("hunt"),
+                Some("abc123"),
+                "data_health",
+                reference,
+                Some("field gone"),
+            )
+            .await
+            .expect("requests")
+    };
+    let (item, created) = request("finding:1").await;
+    assert!(created);
+    assert_eq!(request("finding:1").await, (item, false));
+    assert_eq!(request("finding:2").await, (item, true));
+
+    let requests = service
+        .signature_tuning_requests(&me, item, None, None)
+        .await
+        .expect("lists")
+        .requests;
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| (r.alert, r.monitor_reference.as_deref(), r.live))
+            .collect::<Vec<_>>(),
+        [
+            (None, Some("finding:1"), true),
+            (None, Some("finding:2"), true)
+        ]
+    );
+    // no alert to be dispositioned, so the item stays in the queue
+    let found = service
+        .signature_tuning_item(&me, item)
+        .await
+        .expect("reads");
+    assert_eq!((found.live_requests, found.total_requests), (2, 2));
 }

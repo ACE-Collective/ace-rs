@@ -51,6 +51,7 @@ mod alert_automation;
 mod cli;
 pub mod collector;
 mod compare;
+pub mod data_health;
 mod database;
 pub mod export;
 pub mod hunt;
@@ -115,6 +116,7 @@ pub struct App {
     collectors: Vec<(collector::CollectorSpec, collector::CollectorFactory)>,
     exports: Vec<(export::ExportSpec, export::ExportFactory)>,
     alert_actions: Vec<(&'static str, AlertActionFactory)>,
+    data_health: Option<data_health::PluginsFactory>,
 }
 
 /// What builds one of the alert page's actions from its overlay section's `settings` (PLAN.md decision
@@ -1008,6 +1010,25 @@ impl App {
             }
         }
         types
+    }
+
+    /// Gives data health (`ace data-health`) its plugins: the query backends, hunt readers, parser
+    /// providers and sender backend, built from the overlay's `data_health.plugins`.
+    pub fn data_health(
+        mut self,
+        build: impl Fn(
+            &std::collections::BTreeMap<String, String>,
+        ) -> Result<ace_data_health::Plugins, String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> App {
+        self.data_health = Some(Arc::new(build));
+        self
+    }
+
+    pub(crate) fn data_health_plugins(&self) -> Option<data_health::PluginsFactory> {
+        self.data_health.clone()
     }
 
     /// The hunt types the binary loads hunts of: what 6.4's hunter runs and 6.8's `ace signatures

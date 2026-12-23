@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM data_health.verifications\n             WHERE status IN ('done', 'failed') AND finished_at < now() - interval '7 days'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "e20cc3e72e2a7fe01b895793dfd000679b8a0be69f1285071655410a545aad9b"
+}

@@ -127,7 +127,10 @@ pub(crate) struct TuningItemPageBody {
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct TuningRequestBody {
     id: i64,
-    alert_uuid: Uuid,
+    /// Null for a monitor's request.
+    alert_uuid: Option<Uuid>,
+    monitor: Option<String>,
+    monitor_reference: Option<String>,
     /// The version that fired on the alert.
     signature_version: Option<String>,
     /// The requester's username; null once that user is deleted.
@@ -146,6 +149,8 @@ impl From<TuningRequest> for TuningRequestBody {
         TuningRequestBody {
             id: request.id,
             alert_uuid: request.alert,
+            monitor: request.monitor,
+            monitor_reference: request.monitor_reference,
             signature_version: request.signature_version,
             requested_by: request.requested_by,
             requested_at: request.requested_at,

@@ -19,6 +19,7 @@ mod auth_and_users;
 mod commands_and_graph;
 mod common;
 mod commonalities_tests;
+mod data_health_tests;
 mod directive_tests;
 mod events;
 mod grants_and_dispositions;

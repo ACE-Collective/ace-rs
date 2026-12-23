@@ -9,6 +9,7 @@ mod ai;
 mod alerts;
 mod archives_and_qa;
 mod common;
+mod data_health;
 mod filters_and_events;
 mod hunts_and_remediations;
 mod lists_and_ops;

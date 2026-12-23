@@ -1,0 +1,234 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.source_id, s.backend, s.kind, s.scope, s.query_scope, s.doc_path, s.context,\n                                  s.meta, s.in_docs, c.id AS \"current_id?\", c.origin AS \"origin?\",\n                                  c.taken_at AS \"taken_at?\", c.window_start, c.window_end,\n                                  c.sample_count AS \"sample_count?\",\n                                  (SELECT count(*) FROM data_health.fields f WHERE f.profile_id = c.id) AS \"field_count!\",\n                                  (SELECT max(taken_at) FROM data_health.profiles p WHERE p.source_id = s.source_id)\n                                      AS newest,\n                                  (SELECT count(*) FROM data_health.profiles p WHERE p.source_id = s.source_id)\n                                      AS \"profile_count!\",\n                                  u.used_fields AS \"used_fields!\", u.hunts AS \"hunts!\"\n                           FROM data_health.sources s\n                           LEFT JOIN LATERAL (\n                               SELECT * FROM data_health.profiles p WHERE p.source_id = s.source_id\n                               ORDER BY (p.sample_count >= $4) DESC, p.taken_at DESC LIMIT 1) c ON true\n                           LEFT JOIN LATERAL (\n                               SELECT count(DISTINCT name) AS used_fields, count(DISTINCT hunt) AS hunts\n                               FROM data_health.field_uses f WHERE f.source_id = s.source_id) u ON true\n                           WHERE ($1::text IS NULL OR s.kind = $1) AND ($2::text IS NULL OR s.backend = $2)\n                             AND ($3::text IS NULL OR position(lower($3) IN lower(s.source_id)) > 0)\n                           ORDER BY s.source_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "source_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "backend",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "backend"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "scope",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "query_scope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "query_scope"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "doc_path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "doc_path"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "context",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "context"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "meta",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "meta"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "in_docs",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "data_health.sources",
+            "name": "in_docs"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "current_id?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "origin?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "taken_at?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "taken_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "window_start",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "window_start"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "window_end",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "window_end"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "sample_count?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "data_health.profiles",
+            "name": "sample_count"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "field_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "newest",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "profile_count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 18,
+        "name": "used_fields!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "hunts!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "63a3133a10fcbf273ad5b48f7643e85d79cc532509dc37d52d0d94a78bf1c7ec"
+}

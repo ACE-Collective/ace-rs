@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT change FROM data_health.parser_changes WHERE id = $1 ORDER BY detected_at DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "change",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.parser_changes",
+            "name": "change"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5f43d2435bf1db1bcb145fa4905f6ea7d4e1ae69bd7c76139a314a36f4af9293"
+}

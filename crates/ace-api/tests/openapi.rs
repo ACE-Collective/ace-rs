@@ -5,6 +5,7 @@ use crate::alerts::{
 };
 use crate::archives_and_qa::{crashes, email_archive, email_archive_copies, yara_qa};
 use crate::common::*;
+use crate::data_health::data_health;
 use crate::filters_and_events::{commands, events, filters_and_exports, saved_filters};
 use crate::hunts_and_remediations::{hunts_router, remediation_routers};
 use crate::lists_and_ops::{cache, detection_router, lists_router, monitoring};
@@ -157,6 +158,7 @@ async fn every_documented_status_is_tested() {
     svs_review(&mut client).await;
     svs_coverage(&mut client).await;
     signature_tuning(&mut client).await;
+    data_health(&mut client).await;
     pings(&mut client, &token).await;
 
     assert_eq!(

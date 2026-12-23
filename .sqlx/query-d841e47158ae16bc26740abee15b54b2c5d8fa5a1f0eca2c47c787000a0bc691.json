@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT change FROM data_health.parser_changes ORDER BY detected_at DESC LIMIT 500",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "change",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "data_health.parser_changes",
+            "name": "change"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d841e47158ae16bc26740abee15b54b2c5d8fa5a1f0eca2c47c787000a0bc691"
+}
