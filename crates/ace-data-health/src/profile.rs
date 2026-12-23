@@ -10,6 +10,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::backend::RowShape;
 use crate::judge::{FieldBaseline, FieldStats};
 use crate::rules::round_to;
 use crate::signatures::DocField;
@@ -17,12 +18,6 @@ use crate::{Row, Source};
 
 pub const PROFILE_VERSION: u32 = 1;
 
-// The event body as a JSON string, rather than an object.
-const RAWSTRING_KEY: &str = "@rawstring";
-const MESSAGE_KEY: &str = "message";
-// A column holding per-action detail as a JSON string: its children are added as dotted fields
-// while the raw column stays, since queries read both.
-const DETAIL_KEY: &str = "AdditionalFields";
 const MAX_DEPTH: usize = 8;
 
 const TOP_VALUES: usize = 5;
@@ -50,40 +45,44 @@ fn json_object(value: &Value) -> Option<Row> {
     }
 }
 
-fn flatten_row(row: &Row, depth: usize) -> Row {
+fn flatten_row(row: &Row, shape: RowShape, depth: usize) -> Row {
     let mut out = Row::new();
     if depth > MAX_DEPTH {
         return out;
     }
-    // A parser that moves source fields under `Vendor.*` leaves the raw string holding the
-    // original payload, whose names are not queryable.
-    let renamed = depth == 0
-        && row
-            .keys()
-            .any(|k| k == "Vendor" || k.starts_with("Vendor."));
+    let renamed = shape
+        .renamed
+        .filter(|(prefix, _)| {
+            depth == 0
+                && row.keys().any(|k| {
+                    k.strip_prefix(prefix)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                })
+        })
+        .map(|(_, body)| body);
     for (key, value) in row {
-        if key == RAWSTRING_KEY && renamed {
+        if renamed == Some(key.as_str()) {
             out.insert(key.clone(), value.clone());
             continue;
         }
-        if (key == RAWSTRING_KEY || key == MESSAGE_KEY)
+        if shape.bodies.contains(&key.as_str())
             && let Some(body) = json_object(value)
         {
             // the event body wins over metadata: hunts are written against its field names
-            out.extend(flatten_row(&body, depth + 1));
+            out.extend(flatten_row(&body, shape, depth + 1));
             continue;
         }
         if let Value::Object(nested) = value {
-            for (sub_key, sub_value) in flatten_row(nested, depth + 1) {
+            for (sub_key, sub_value) in flatten_row(nested, shape, depth + 1) {
                 out.insert(format!("{key}.{sub_key}"), sub_value);
             }
             continue;
         }
-        if key == DETAIL_KEY
+        if shape.details.contains(&key.as_str())
             && depth == 0
             && let Some(detail) = json_object(value)
         {
-            for (sub_key, sub_value) in flatten_row(&detail, depth + 1) {
+            for (sub_key, sub_value) in flatten_row(&detail, shape, depth + 1) {
                 out.insert(format!("{key}.{sub_key}"), sub_value);
             }
         }
@@ -134,8 +133,8 @@ fn collapse_array_indices(flat: Row) -> Row {
 
 /// Each row as a flat `{field: value}`: nested objects become `parent.child`, a JSON event body
 /// is hoisted to the top level and lists stay lists (multi-value).
-pub fn flatten_rows(rows: &[Row]) -> Vec<Row> {
-    rows.iter().map(|row| flatten_row(row, 0)).collect()
+pub fn flatten_rows(rows: &[Row], shape: RowShape) -> Vec<Row> {
+    rows.iter().map(|row| flatten_row(row, shape, 0)).collect()
 }
 
 // --- value shapes -------------------------------------------------------------
@@ -420,19 +419,6 @@ pub fn baseline_from_doc(field: &DocField, sample_count: u64) -> FieldBaseline {
     }
 }
 
-/// The 95th-percentile `_raw` length of the rows that carry one.
-pub fn raw_length_p95(rows: &[Row]) -> Option<u64> {
-    let mut lengths: Vec<u64> = rows
-        .iter()
-        .filter_map(|row| row.get("_raw"))
-        .filter(|raw| is_truthy(raw))
-        .map(|raw| value_text(raw).chars().count() as u64)
-        .collect();
-    lengths.sort_unstable();
-    let i = (lengths.len() as f64 * 0.95) as usize;
-    lengths.get(i.min(lengths.len().saturating_sub(1))).copied()
-}
-
 fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -463,6 +449,9 @@ pub struct ProfileRecord {
     /// Field name to its doc entry.
     pub fields: Map<String, Value>,
     pub used: BTreeMap<String, Vec<Value>>,
+    /// The source is one event type of a telemetry catalog.
+    #[serde(default)]
+    pub catalog: bool,
 }
 
 fn short(text: &str) -> String {
@@ -532,6 +521,7 @@ fn field_entry(field: &Profiled) -> Value {
 pub fn profile_record(
     source: &Source,
     rows: &[Row],
+    shape: RowShape,
     query: &str,
     query_scope: &str,
     taken_at: DateTime<Utc>,
@@ -539,7 +529,7 @@ pub fn profile_record(
     window_end: Option<DateTime<Utc>>,
     used: BTreeMap<String, Vec<Value>>,
 ) -> ProfileRecord {
-    let flat = flatten_rows(rows);
+    let flat = flatten_rows(rows, shape);
     let names: BTreeSet<&String> = flat.iter().flat_map(Row::keys).collect();
     let fields = names
         .into_iter()
@@ -564,6 +554,7 @@ pub fn profile_record(
         query: query.to_owned(),
         fields,
         used,
+        catalog: false,
     }
 }
 
@@ -580,18 +571,33 @@ mod tests {
 
     #[test]
     fn rows_flatten_to_the_names_hunts_use() {
-        let flat = flatten_rows(&rows(&[json!({
-            "@rawstring": "{\"a\": {\"b\": 1}, \"list[0].id\": \"x\", \"list[1].id\": \"y\"}",
-            "AdditionalFields": "{\"uri\": \"/x\"}",
-        })]));
+        let shape = RowShape {
+            bodies: &["body"],
+            renamed: Some(("Moved", "body")),
+            details: &["extra"],
+        };
+        let flat = flatten_rows(
+            &rows(&[
+                json!({
+                    "body": "{\"a\": {\"b\": 1}, \"list[0].id\": \"x\", \"list[1].id\": \"y\"}",
+                    "extra": "{\"uri\": \"/x\"}",
+                }),
+                json!({"body": "{\"a\": 1}", "Moved.a": 1}),
+            ]),
+            shape,
+        );
         assert_eq!(
             Value::Object(flat[0].clone()),
             json!({
                 "a.b": 1,
                 "list{}.id": ["x", "y"],
-                "AdditionalFields.uri": "/x",
-                "AdditionalFields": "{\"uri\": \"/x\"}",
+                "extra.uri": "/x",
+                "extra": "{\"uri\": \"/x\"}",
             })
+        );
+        assert_eq!(
+            Value::Object(flat[1].clone()),
+            json!({"body": "{\"a\": 1}", "Moved.a": 1})
         );
     }
 
@@ -621,7 +627,17 @@ mod tests {
         ]);
         let source = Source::new("a:b:c", "a").with("repo", "b");
         let at = DateTime::from_timestamp(1_800_000_000, 0).expect("in range");
-        let record = profile_record(&source, &sample, "q", "s", at, None, None, BTreeMap::new());
+        let record = profile_record(
+            &source,
+            &sample,
+            RowShape::default(),
+            "q",
+            "s",
+            at,
+            None,
+            None,
+            BTreeMap::new(),
+        );
         assert_eq!(record.taken_at, "2027-01-15T08:00:00+00:00");
         assert_eq!(
             Value::Object(record.fields),

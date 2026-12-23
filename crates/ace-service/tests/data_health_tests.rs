@@ -184,6 +184,18 @@ async fn a_finding_reaches_the_dashboard_and_its_hunt_the_tuning_queue_once() {
         .await;
     assert!(matches!(other, Err(ServiceError::NotFound(_))), "{other:?}");
 
+    let keys = [
+        "alert:finding:f1".to_owned(),
+        format!("tuning:finding:f1:{HUNT}"),
+    ];
+    for key in &keys {
+        store.record_sent(key, &json!({})).await.expect("records");
+    }
+    store
+        .record_sent("alert:finding:f10", &json!({}))
+        .await
+        .expect("records");
+
     // two clean runs resolve it
     let clean = Report {
         sources: vec![SourceHealth {
@@ -202,4 +214,15 @@ async fn a_finding_reaches_the_dashboard_and_its_hunt_the_tuning_queue_once() {
         .await
         .expect("applies");
     assert!(store.findings().await.expect("reads").is_empty());
+    // forgotten, so the finding is sent again should it come back
+    for key in &keys {
+        assert_eq!(store.sent_at(key).await.expect("reads"), None, "{key}");
+    }
+    assert!(
+        store
+            .sent_at("alert:finding:f10")
+            .await
+            .expect("reads")
+            .is_some()
+    );
 }

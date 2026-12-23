@@ -37,6 +37,8 @@ pub type PluginsFactory =
     Arc<dyn Fn(&BTreeMap<String, String>) -> Result<Plugins, String> + Send + Sync>;
 
 const CHECK_JOB: &str = "check";
+/// How long a parser change is offered to its route, so a failed delivery is retried.
+const CHANGE_ROUTING_WINDOW: TimeDelta = TimeDelta::days(7);
 const TICK: Duration = Duration::from_secs(60);
 /// How soon a verification an analyst asked for starts.
 const VERIFY_TICK: Duration = Duration::from_secs(5);
@@ -294,7 +296,8 @@ impl Process {
         while !stop.is_cancelled() {
             let run = async {
                 if provider.is_none() {
-                    self.sync_docs().await?;
+                    // the telemetry pages going stale must not stop the checks
+                    self.sync_docs().await.unwrap_or_else(log_docs_failure);
                 }
                 if self.due(&job, interval).await? {
                     self.run_job(&job, provider.as_ref(), &stop).await?;
@@ -484,10 +487,11 @@ impl Process {
         };
         let outcome = parsers::watch(provider, state, &signatures, &options).await;
         let report = outcome.report;
+        // stored before the state moves past them, so a failure here detects them again
+        self.store.add_parser_changes(&report.changes).await?;
         if !report.failed {
             self.store.put_document(&key, &outcome.state).await?;
         }
-        self.store.add_parser_changes(&report.changes).await?;
         self.store
             .put_document(
                 &format!("parsers_report:{platform}"),
@@ -513,8 +517,12 @@ impl Process {
             );
         }
         let routing = self.routing()?;
-        self.route_changes(&routing, &report.changes, &signatures)
+        // routed from the store, so what could not be delivered is tried again on the next run
+        let recent = self
+            .store
+            .parser_changes_since(&platform, Utc::now() - CHANGE_ROUTING_WINDOW)
             .await?;
+        self.route_changes(&routing, &recent, &signatures).await?;
         if !report.errors.is_empty() {
             bail!("{}", report.errors.join("; "));
         }
@@ -884,6 +892,10 @@ impl Process {
     }
 }
 
+fn log_docs_failure(e: anyhow::Error) {
+    tracing::error!("data health could not load the docs into telemetry: {e:#}");
+}
+
 fn log_transitions(t: &lifecycle::Transitions) {
     for (what, entries) in [
         ("opened", &t.opened),
@@ -959,7 +971,7 @@ async fn serve(app: &App, once: bool) -> Result<ExitCode> {
         )
         .await?;
     if once {
-        process.sync_docs().await?;
+        process.sync_docs().await.unwrap_or_else(log_docs_failure);
         for job in process.jobs() {
             process
                 .run_job(&job.name, job.provider.as_ref(), &stop)

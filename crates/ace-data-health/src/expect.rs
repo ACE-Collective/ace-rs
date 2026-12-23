@@ -176,7 +176,7 @@ impl<'a> Expectations<'a> {
         for source in self.sources.values() {
             if self.reader.unscoped(&source.id) {
                 notes.push(format!(
-                    "skipping {}: hunts name no sourcetype or event to sample",
+                    "skipping {}: hunts name no kind of event to sample",
                     source.id
                 ));
                 continue;
@@ -381,6 +381,10 @@ impl<'a> Expectations<'a> {
 
     /// Every field an enabled hunt reading this source uses, with each hunt and its role, whether
     /// or not a sample carries the field.
+    pub fn catalog_event(&self, source: &Source) -> bool {
+        self.reader.catalog_event(source)
+    }
+
     pub fn field_usage(&self, source_id: &str) -> BTreeMap<String, Vec<serde_json::Value>> {
         let mut found: BTreeMap<String, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
         for candidate in dependent_ids(self.reader, source_id) {

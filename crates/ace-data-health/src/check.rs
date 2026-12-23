@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::Source;
-use crate::backend::{DataBackend, Sample, Slot};
+use crate::backend::{DataBackend, RowShape, Sample, Slot};
 use crate::expect::Expectations;
 use crate::judge::{History, Judgement, SourceContext, judge, usual_gap_minutes};
 use crate::profile::{ProfileRecord, profile_record};
@@ -236,6 +236,7 @@ impl SourceCheck<'_> {
             populations,
             resampled,
             extraction_at_risk: self.backend.extraction_at_risk(&sample.rows),
+            shape: self.backend.row_shape(),
         })
     }
 
@@ -361,6 +362,7 @@ pub async fn check_source(
             populations: None,
             resampled: false,
             extraction_at_risk: false,
+            shape: RowShape::default(),
         });
         return Checked {
             health,
@@ -393,6 +395,7 @@ pub async fn check_source(
         let mut record = profile_record(
             source,
             &judged.sample.rows,
+            backend.row_shape(),
             &judged.sample.query,
             &backend.scope(source),
             checked_at,
@@ -403,6 +406,7 @@ pub async fn check_source(
         record
             .fields
             .retain(|name, _| !backend.is_metadata_field(name));
+        record.catalog = expectations.catalog_event(source);
         record
     });
     Checked {

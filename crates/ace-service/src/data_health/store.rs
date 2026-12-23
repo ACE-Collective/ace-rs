@@ -209,6 +209,16 @@ impl DataHealthStore {
         sqlx::query!("DELETE FROM data_health.resolved_findings WHERE resolved_at < now() - interval '30 days'")
             .execute(tx.conn())
             .await?;
+        // a finding that comes back is sent again
+        for resolved in &transitions.resolved {
+            sqlx::query!(
+                "DELETE FROM data_health.sent WHERE key = $1 OR starts_with(key, $2)",
+                format!("alert:finding:{}", resolved.id),
+                format!("tuning:finding:{}:", resolved.id),
+            )
+            .execute(tx.conn())
+            .await?;
+        }
         tx.commit().await?;
         Ok((state, transitions))
     }
@@ -297,6 +307,25 @@ impl DataHealthStore {
         .execute(self.db.pool())
         .await?
         .rows_affected())
+    }
+
+    /// The platform's changes detected since `since`, oldest first.
+    pub async fn parser_changes_since(
+        &self,
+        platform: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<ParserChange>, ServiceError> {
+        sqlx::query_scalar!(
+            "SELECT change FROM data_health.parser_changes
+             WHERE platform = $1 AND detected_at >= $2 ORDER BY detected_at",
+            platform,
+            since
+        )
+        .fetch_all(self.db.pool())
+        .await?
+        .into_iter()
+        .map(|v| serde_json::from_value(v).map_err(undecodable))
+        .collect()
     }
 
     /// When `key`'s problem was last sent somewhere.

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM data_health.sent WHERE key = $1 OR starts_with(key, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "721158545f5d6e05455bb50b920f25bc32443ff1873c2d9540df6cc17ffb0faa"
+}

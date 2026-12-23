@@ -7,6 +7,19 @@ use chrono::{DateTime, Utc};
 
 use crate::{BoxFuture, Row, Source};
 
+/// How a backend's rows wrap the event, for flattening them to the names queries use.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RowShape {
+    /// Columns holding the event body as a JSON string; the body's fields take the column's place.
+    pub bodies: &'static [&'static str],
+    /// `(prefix, body)`: a row with fields under `prefix` has had its source fields renamed by
+    /// the parser, so that body column is left whole, its names not being queryable.
+    pub renamed: Option<(&'static str, &'static str)>,
+    /// Columns holding detail as a JSON string: its children are added as dotted fields and the
+    /// column stays, since queries read both.
+    pub details: &'static [&'static str],
+}
+
 /// The events of one sample, or why the query failed.
 #[derive(Debug, Clone, Default)]
 pub struct Sample {
@@ -58,6 +71,11 @@ pub trait DataBackend: Send + Sync {
         limit: usize,
         delivery_slack: Option<Duration>,
     ) -> BoxFuture<'a, Sample>;
+
+    /// How this backend's rows wrap the event.
+    fn row_shape(&self) -> RowShape {
+        RowShape::default()
+    }
 
     /// Whether `sample` with a delivery slack is bounded by delivery time.
     fn bounds_by_delivery(&self) -> bool {

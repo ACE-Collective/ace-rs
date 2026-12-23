@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
-use crate::backend::Sample;
+use crate::backend::{RowShape, Sample};
 use crate::profile::{field_stats, flatten_rows};
 use crate::report::{Finding, HuntRef, Report, Severity, SourceHealth, Status};
 use crate::rules::{self, HealthRules, SourceKind, highest, round_to, sort_findings};
@@ -670,6 +670,7 @@ pub struct Judgement<'a> {
     pub source: &'a Source,
     /// The source's scope as its backend writes it, shown beside the result.
     pub query_scope: String,
+    pub shape: RowShape,
     pub sample: &'a Sample,
     pub context: &'a dyn SourceContext,
     pub lookback_minutes: u64,
@@ -686,7 +687,7 @@ pub struct Judgement<'a> {
 
 /// Health for one sample, independent of how it was collected.
 pub fn judge(j: Judgement<'_>) -> SourceHealth {
-    let rows: Vec<Row> = flatten_rows(&j.sample.rows);
+    let rows: Vec<Row> = flatten_rows(&j.sample.rows, j.shape);
     let stats = |name: &str| field_stats(name, &rows);
     let errors: Vec<String> = j.sample.error.iter().cloned().collect();
     let sample_count = j.sample.rows.len() as u64;
@@ -864,6 +865,7 @@ mod tests {
             populations,
             resampled,
             extraction_at_risk: false,
+            shape: RowShape::default(),
         })
     }
 

@@ -383,7 +383,7 @@ impl DataHealthStore {
                 continue;
             };
             let mut tx = self.db.begin().await?;
-            let kind = if record.scope.contains_key("event_simple_name") {
+            let kind = if record.catalog {
                 TelemetryKind::CatalogEvent
             } else {
                 TelemetryKind::Source

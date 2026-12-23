@@ -135,6 +135,11 @@ pub trait SignatureReader: Send + Sync {
     /// A source too broad to sample: a hunt names an index or repository but no datatype.
     fn unscoped(&self, source_id: &str) -> bool;
 
+    /// Whether the source is one event type of a telemetry catalog rather than a feed of its own.
+    fn catalog_event(&self, _source: &Source) -> bool {
+        false
+    }
+
     /// Whether `prefix` (`<backend>:<scope>`) is a view across every repository, whose sources no
     /// whole-scope hunt depends on.
     fn cross_scope_view(&self, prefix: &str) -> bool;
