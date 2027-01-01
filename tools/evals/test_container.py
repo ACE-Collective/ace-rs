@@ -289,13 +289,16 @@ sleep() { exit 0; }
             ("bash", self.root / ".claude/worktrees/idle"),
             ("bacon", active),
             ("bacon", active),
+            (None, None),  # The process exited before the watcher opened comm.
+            ("", None),  # The watcher opened comm but read no bytes.
             ("bacon", None),  # The process exited before the watcher read cwd.
             ("bacon", other),
         ]
         for pid, (name, cwd) in enumerate(processes, 1):
             process = proc / str(pid)
             process.mkdir(parents=True)
-            (process / "comm").write_text(name + "\n")
+            if name is not None:
+                (process / "comm").write_text(name + "\n" if name else "")
             if cwd is not None:
                 (process / "cwd").symlink_to(cwd)
         script = script.replace("/proc/[0-9]*", f'"{proc}"/[0-9]*')
