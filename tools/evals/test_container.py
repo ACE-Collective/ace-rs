@@ -280,17 +280,30 @@ sleep() { exit 0; }
         (active / "source").touch()
         (active.parent / "local").mkdir()
         (active.parent / "local/output").touch()
+        (active.parent / "Cargo.toml").touch()
+        other = self.root / ".claude/worktrees/other"
+        other.mkdir()
+        (other / "source").touch()
         proc = self.root / "target/proc"
-        for pid, name, cwd in [(1, "bash", self.root / ".claude/worktrees/idle"), (2, "bacon", active), (3, "bacon", active.parent)]:
+        processes = [
+            ("bash", self.root / ".claude/worktrees/idle"),
+            ("bacon", active),
+            ("bacon", active),
+            ("bacon", None),  # The process exited before the watcher read cwd.
+            ("bacon", other),
+        ]
+        for pid, (name, cwd) in enumerate(processes, 1):
             process = proc / str(pid)
             process.mkdir(parents=True)
             (process / "comm").write_text(name + "\n")
-            (process / "cwd").symlink_to(cwd)
+            if cwd is not None:
+                (process / "cwd").symlink_to(cwd)
         script = script.replace("/proc/[0-9]*", f'"{proc}"/[0-9]*')
         (self.root / "source").touch()
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
                                 env={**os.environ, "ACE_RS_POLL_ROOT": str(self.root)}, check=True)
-        self.assertCountEqual([str(self.root / "source"), str(active / "source")], result.stdout.splitlines())
+        expected = [self.root / "source", active / "source", active.parent / "Cargo.toml", other / "source"]
+        self.assertCountEqual(list(map(str, expected)), result.stdout.splitlines())
 
     def test_actions(self):
         import runner
