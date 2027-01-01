@@ -255,7 +255,7 @@ esac
         self.assertEqual(1, group.get("oracle_pass_rate"))
         self.assertEqual(20, group["metrics"]["peak_rss_kb"])
 
-    def test_dev_poll_skips_trials(self):
+    def test_dev_poll_skips_generated_files_and_idle_worktrees(self):
         # Run one pass with a disposable state directory and log the paths sent to touch.
         import os
         poll = (dev.ROOT / "docker/dev/poll-host-changes").read_text()
@@ -271,10 +271,26 @@ touch() {
 sleep() { exit 0; }
 """ + poll.replace("/tmp/poll-host-changes", str(self.root / "target"))
         (self.tree / "untrusted").touch()
+        for directory in ("local/ace-review", "coverage/html", ".claude/worktrees/idle/crates"):
+            path = self.root / directory
+            path.mkdir(parents=True)
+            (path / "ignored").touch()
+        active = self.root / ".claude/worktrees/active/crates"
+        active.mkdir(parents=True)
+        (active / "source").touch()
+        (active.parent / "local").mkdir()
+        (active.parent / "local/output").touch()
+        proc = self.root / "target/proc"
+        for pid, name, cwd in [(1, "bash", self.root / ".claude/worktrees/idle"), (2, "bacon", active), (3, "bacon", active.parent)]:
+            process = proc / str(pid)
+            process.mkdir(parents=True)
+            (process / "comm").write_text(name + "\n")
+            (process / "cwd").symlink_to(cwd)
+        script = script.replace("/proc/[0-9]*", f'"{proc}"/[0-9]*')
         (self.root / "source").touch()
         result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
                                 env={**os.environ, "ACE_RS_POLL_ROOT": str(self.root)}, check=True)
-        self.assertEqual([str(self.root / "source")], result.stdout.splitlines())
+        self.assertCountEqual([str(self.root / "source"), str(active / "source")], result.stdout.splitlines())
 
     def test_actions(self):
         import runner

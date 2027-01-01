@@ -16,7 +16,7 @@
 #
 # A host save that replaces a file by rename, as sed -i and some editors do, leaves a
 # stale entry in the VM: opening the file by its path fails with ENOENT until something
-# lists its directory. find lists every directory on each pass, which clears it, so by the
+# lists its directory. find lists each watched directory on every pass, which clears it, so by the
 # time bacon runs cargo the file opens. A cargo command typed by hand in the second after
 # such a save can still fail with "No such file or directory"; run it again.
 
@@ -31,10 +31,31 @@ touch "$state/last"
 
 while true; do
     touch "$state/next"
-    # A trial may be inside a linked worktree. Leave all trial files to the eval runner.
-    find "$root" \
-        \( -path "$root/target" -o -path "$root/.git" -o -path "$root/samples" -o -path "*/local/evals/worktrees" \) -prune \
-        -o -type f -newer "$state/last" -print0 |
+    # Each directory visited over virtiofs can keep a host file handle open.
+    # Include linked worktrees only while bacon runs there, even from a crate subdirectory.
+    roots=("$root")
+    for process in /proc/[0-9]*; do
+        [[ -r "$process/comm" ]] || continue
+        read -r name < "$process/comm" || continue
+        [[ "$name" == bacon ]] || continue
+        cwd=$(readlink "$process/cwd") || continue
+        case "$cwd" in
+            "$root/.claude/worktrees/"*)
+                relative=${cwd#"$root/.claude/worktrees/"}
+                tree="$root/.claude/worktrees/${relative%%/*}"
+                for watched in "${roots[@]}"; do
+                    [[ "$watched" == "$tree" ]] && continue 2
+                done
+                roots+=("$tree")
+                ;;
+        esac
+    done
+    for tree in "${roots[@]}"; do
+        find "$tree" \
+            \( -path "$tree/target" -o -path "$tree/.git" -o -path "$tree/samples" \
+               -o -path "$tree/local" -o -path "$tree/coverage" -o -path "$tree/.claude/worktrees" \) -prune \
+            -o -type f -newer "$state/last" -print0
+    done |
         while IFS= read -r -d '' file; do
             # If the file is gone by now, -r fails before touch creates anything.
             touch -r "$file" "$file" 2>/dev/null || true
