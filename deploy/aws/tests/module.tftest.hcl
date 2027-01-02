@@ -236,6 +236,11 @@ run "log_kms_key_arn_alone_encrypts_only_log_groups" {
     name_prefix                  = "ace-rs-test"
     enable_encryption_key_secret = true
     log_kms_key_arn              = "arn:aws:kms:us-east-2:123456789012:key/22222222-2222-2222-2222-222222222222"
+
+    # One of each, so that the IAM policy of every kind of function exists in this run.
+    collectors  = { email = { sqs_triggered = true } }
+    hunts       = { default = { schedule_expression = "rate(1 minute)", hunter_s3_key = "hunter.json" } }
+    extra_pools = { remediators = { lambda_mode = "actions" } }
   }
 
   assert {
@@ -252,14 +257,19 @@ run "log_kms_key_arn_alone_encrypts_only_log_groups" {
   }
 
   assert {
-    condition     = alltrue([for r in aws_ecr_repository.this : r.encryption_configuration[0].encryption_type == "AES256"])
+    condition = alltrue([
+      for e in [for r in aws_ecr_repository.this : r.encryption_configuration[0]] :
+      e.encryption_type == "AES256" && e.kms_key != var.log_kms_key_arn
+    ])
     error_message = "log_kms_key_arn must not reach ECR, whose repositories AWS replaces on a key change"
   }
 
   assert {
     condition = alltrue([
-      for c in [aws_s3_bucket_server_side_encryption_configuration.files, aws_s3_bucket_server_side_encryption_configuration.config] :
-      one(one(c.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
+      for e in [
+        for c in [aws_s3_bucket_server_side_encryption_configuration.files, aws_s3_bucket_server_side_encryption_configuration.config] :
+        one(one(c.rule).apply_server_side_encryption_by_default)
+      ] : e.sse_algorithm == "AES256" && e.kms_master_key_id != var.log_kms_key_arn
     ])
     error_message = "log_kms_key_arn must not reach the S3 buckets"
   }
@@ -282,6 +292,26 @@ run "log_kms_key_arn_alone_encrypts_only_log_groups" {
       ) : s.kms_key_id == null
     ])
     error_message = "log_kms_key_arn must not reach the Secrets Manager secrets"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in flatten([
+        for d in concat(
+          [
+            data.aws_iam_policy_document.ecs_execution,
+            data.aws_iam_policy_document.ecs_core,
+            data.aws_iam_policy_document.ecs_web,
+            data.aws_iam_policy_document.lambda_scheduler,
+          ],
+          values(data.aws_iam_policy_document.lambda_pool),
+          values(data.aws_iam_policy_document.lambda_collector),
+          values(data.aws_iam_policy_document.lambda_hunt),
+          values(data.aws_iam_policy_document.lambda_extra_pool),
+        ) : d.statement
+      ]) : !contains(s.resources, var.log_kms_key_arn)
+    ])
+    error_message = "log_kms_key_arn must not reach the IAM policies of the tasks and functions"
   }
 }
 

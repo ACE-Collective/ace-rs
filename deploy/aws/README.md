@@ -59,20 +59,31 @@ instantiates it with its own images, overlay S3 paths, secrets, collectors, hunt
 
 ## CloudWatch log group encryption and retention
 
-Two variables set the KMS key of the log groups:
+Two variables set the KMS key of the log groups this module manages, one for each ECS service and
+Lambda function. The `log_group_names` output lists them.
 
-| `kms_key_arn` | `log_kms_key_arn` | Key on every log group |
+| `kms_key_arn` | `log_kms_key_arn` | Key on the module's log groups |
 | --- | --- | --- |
 | null | null | None. CloudWatch Logs encrypts with its own keys. |
 | set | null | `kms_key_arn` |
 | null or set | set | `log_kms_key_arn` |
 
-To encrypt the logs of a running stack, set `log_kms_key_arn`. Terraform changes the log groups in
+To encrypt these log groups on a running stack, set `log_kms_key_arn`. Terraform changes them in
 place. Setting or changing `kms_key_arn` on a running stack replaces the Aurora cluster and the ECR
 repositories.
 
 If account automation sets a key or a retention on new log groups, pass the same values in
 `log_kms_key_arn` and `log_retention_days`. Otherwise each apply puts the module's values back.
+
+AWS creates two more log groups for the stack. The module's key and retention do not reach them, and
+a plan does not show them. Set their key and retention yourself:
+
+- `/aws/rds/cluster/<name_prefix>-aurora/postgresql` holds the PostgreSQL log, which can include
+  statement text. By default its events
+  [never expire](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.CloudWatch.Monitor.html).
+- `/aws/ecs/containerinsights/<name_prefix>-cluster/performance` holds the
+  [Container Insights](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/deploy-container-insights-ECS-cluster.html)
+  data, unless `ecs_container_insights` is `disabled`.
 
 Before you set either key, check its policy. Terraform cannot check it in a plan.
 
@@ -80,9 +91,10 @@ Before you set either key, check its policy. Terraform cannot check it in a plan
   `logs.<region>.amazonaws.com` use it, or the apply fails on the log groups.
 - AWS also [lists KMS permissions](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html)
   for the role that runs the apply (`kms:DescribeKey`) and for the roles that write or read the
-  logs. The module grants its tasks and functions nothing on `log_kms_key_arn`. Grant these in the
-  key policy, limited to your account and to calls through CloudWatch Logs with the
-  `kms:CallerAccount` and `kms:ViaService` conditions.
+  logs. The module grants its tasks and functions nothing on `log_kms_key_arn`, and on `kms_key_arn`
+  not all that AWS lists for writing logs. Grant these in the policy of whichever key the log groups
+  use, limited to your account and to calls through CloudWatch Logs with the `kms:CallerAccount` and
+  `kms:ViaService` conditions.
 
 A new key can take five minutes to take effect. After that, check that new events still arrive in
 the `core` log group and in one Lambda log group.
