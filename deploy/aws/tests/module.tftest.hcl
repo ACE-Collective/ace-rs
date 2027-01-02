@@ -106,6 +106,11 @@ run "defaults_enforce_containment_and_0007_invariants" {
   }
 
   assert {
+    condition     = alltrue([for lg in aws_cloudwatch_log_group.this : lg.kms_key_id == null])
+    error_message = "CloudWatch log groups must have no KMS key when neither kms_key_arn nor log_kms_key_arn is set"
+  }
+
+  assert {
     condition     = length(aws_cloudwatch_log_subscription_filter.firehose) == 0
     error_message = "Firehose subscription filters should not be created when destination ARN is null"
   }
@@ -204,6 +209,99 @@ run "defaults_enforce_containment_and_0007_invariants" {
       output.application_targets.ecs_services["web"].task_family == "ace-rs-test-web"
     )
     error_message = "application_targets must map shared images, the scanner image ID and enabled triggers"
+  }
+}
+
+run "kms_key_arn_alone_encrypts_log_groups" {
+  command = plan
+
+  variables {
+    name_prefix = "ace-rs-test"
+    kms_key_arn = "arn:aws:kms:us-east-2:123456789012:key/11111111-1111-1111-1111-111111111111"
+  }
+
+  assert {
+    condition     = toset([for lg in aws_cloudwatch_log_group.this : lg.kms_key_id]) == toset([var.kms_key_arn])
+    error_message = "Every CloudWatch log group must use kms_key_arn when log_kms_key_arn is null"
+  }
+}
+
+# Apply, because a plan leaves the keys AWS picks for Aurora unknown. The mock provider fills them in.
+# Its own state keeps the applied resources out of the runs below.
+run "log_kms_key_arn_alone_encrypts_only_log_groups" {
+  command   = apply
+  state_key = "log_kms_key_arn_alone"
+
+  variables {
+    name_prefix                  = "ace-rs-test"
+    enable_encryption_key_secret = true
+    log_kms_key_arn              = "arn:aws:kms:us-east-2:123456789012:key/22222222-2222-2222-2222-222222222222"
+  }
+
+  assert {
+    condition     = toset([for lg in aws_cloudwatch_log_group.this : lg.kms_key_id]) == toset([var.log_kms_key_arn])
+    error_message = "Every CloudWatch log group must use log_kms_key_arn when it is set"
+  }
+
+  assert {
+    condition = (
+      aws_rds_cluster.aurora.kms_key_id != var.log_kms_key_arn &&
+      aws_rds_cluster.aurora.master_user_secret_kms_key_id != var.log_kms_key_arn
+    )
+    error_message = "log_kms_key_arn must not reach Aurora, whose cluster AWS replaces on a key change"
+  }
+
+  assert {
+    condition     = alltrue([for r in aws_ecr_repository.this : r.encryption_configuration[0].encryption_type == "AES256"])
+    error_message = "log_kms_key_arn must not reach ECR, whose repositories AWS replaces on a key change"
+  }
+
+  assert {
+    condition = alltrue([
+      for c in [aws_s3_bucket_server_side_encryption_configuration.files, aws_s3_bucket_server_side_encryption_configuration.config] :
+      one(one(c.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
+    ])
+    error_message = "log_kms_key_arn must not reach the S3 buckets"
+  }
+
+  assert {
+    condition = alltrue([
+      for q in concat(values(aws_sqs_queue.main), values(aws_sqs_queue.dlq)) :
+      q.sqs_managed_sse_enabled && q.kms_master_key_id == null
+    ])
+    error_message = "log_kms_key_arn must not reach the SQS queues"
+  }
+
+  assert {
+    condition = alltrue([
+      for s in concat(
+        values(aws_secretsmanager_secret.db),
+        values(aws_secretsmanager_secret.pool_token),
+        aws_secretsmanager_secret.encryption_key,
+        [aws_secretsmanager_secret.task_token_key, aws_secretsmanager_secret.admin_token],
+      ) : s.kms_key_id == null
+    ])
+    error_message = "log_kms_key_arn must not reach the Secrets Manager secrets"
+  }
+}
+
+run "log_kms_key_arn_overrides_kms_key_arn_for_log_groups" {
+  command = plan
+
+  variables {
+    name_prefix     = "ace-rs-test"
+    kms_key_arn     = "arn:aws:kms:us-east-2:123456789012:key/11111111-1111-1111-1111-111111111111"
+    log_kms_key_arn = "arn:aws:kms:us-east-2:123456789012:key/22222222-2222-2222-2222-222222222222"
+  }
+
+  assert {
+    condition     = toset([for lg in aws_cloudwatch_log_group.this : lg.kms_key_id]) == toset([var.log_kms_key_arn])
+    error_message = "Every CloudWatch log group must use log_kms_key_arn when both keys are set"
+  }
+
+  assert {
+    condition     = aws_rds_cluster.aurora.kms_key_id == var.kms_key_arn
+    error_message = "Aurora must keep kms_key_arn when log_kms_key_arn is also set"
   }
 }
 

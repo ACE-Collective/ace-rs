@@ -52,9 +52,43 @@ instantiates it with its own images, overlay S3 paths, secrets, collectors, hunt
   - `yara` adds read-only `s3:GetObject` scoped strictly to `ruleset_s3_key`.
   - Every other function, collector and hunt gets its own role scoped to its own log group, its own
     Secrets Manager secrets and its own SQS queue or EventBridge trigger.
-- **Observability:** 30-day `STANDARD` CloudWatch log groups, JSON logging, optional Kinesis Data
-  Firehose subscription filters (`log_firehose_destination_arn`), optional X-Ray tracing, and
+- **Observability:** 30-day `STANDARD` CloudWatch log groups
+  ([encryption and retention](#cloudwatch-log-group-encryption-and-retention)), JSON logging,
+  optional Kinesis Data Firehose subscription filters (`log_firehose_destination_arn`), optional X-Ray tracing, and
   CloudWatch alarms for Lambda `Errors`, Lambda `Throttles` and SQS DLQ depth.
+
+## CloudWatch log group encryption and retention
+
+Two variables set the KMS key of the log groups:
+
+| `kms_key_arn` | `log_kms_key_arn` | Key on every log group |
+| --- | --- | --- |
+| null | null | None. CloudWatch Logs encrypts with its own keys. |
+| set | null | `kms_key_arn` |
+| null or set | set | `log_kms_key_arn` |
+
+To encrypt the logs of a running stack, set `log_kms_key_arn`. Terraform changes the log groups in
+place. Setting or changing `kms_key_arn` on a running stack replaces the Aurora cluster and the ECR
+repositories.
+
+If account automation sets a key or a retention on new log groups, pass the same values in
+`log_kms_key_arn` and `log_retention_days`. Otherwise each apply puts the module's values back.
+
+Before you set either key, check its policy. Terraform cannot check it in a plan.
+
+- The key must be symmetric and in the stack's region. Its policy must let
+  `logs.<region>.amazonaws.com` use it, or the apply fails on the log groups.
+- AWS also [lists KMS permissions](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html)
+  for the role that runs the apply (`kms:DescribeKey`) and for the roles that write or read the
+  logs. The module grants its tasks and functions nothing on `log_kms_key_arn`. Grant these in the
+  key policy, limited to your account and to calls through CloudWatch Logs with the
+  `kms:CallerAccount` and `kms:ViaService` conditions.
+
+A new key can take five minutes to take effect. After that, check that new events still arrive in
+the `core` log group and in one Lambda log group.
+
+Keep the key enabled for as long as you need the logs. CloudWatch Logs cannot read events encrypted
+with a disabled or deleted key, even after the log group has moved to another key or to none.
 
 ## Populating Secrets Manager secrets
 
