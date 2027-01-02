@@ -8,7 +8,7 @@ resource "aws_cloudwatch_log_group" "this" {
   name              = each.value
   log_group_class   = "STANDARD"
   retention_in_days = var.log_retention_days
-  kms_key_id        = var.kms_key_arn
+  kms_key_id        = var.log_kms_key_arn != null ? var.log_kms_key_arn : var.kms_key_arn
 
   tags = merge(local.common_tags, {
     Name = each.value

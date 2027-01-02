@@ -21,7 +21,7 @@ variable "tags" {
 variable "kms_key_arn" {
   type        = string
   default     = null
-  description = "Optional customer-managed KMS key ARN used to encrypt Aurora, S3 buckets, ECR, SQS queues, Secrets Manager secrets and CloudWatch log groups. Uses AWS-managed encryption when null."
+  description = "Optional customer-managed KMS key ARN used to encrypt Aurora, S3 buckets, ECR, SQS queues, Secrets Manager secrets and, unless log_kms_key_arn is set, the CloudWatch log groups this module manages. Uses AWS-managed encryption when null. Changing it on a running stack replaces the Aurora cluster and the ECR repositories."
 }
 
 variable "deletion_protection" {
@@ -690,6 +690,12 @@ variable "log_retention_days" {
   type        = number
   default     = 30
   description = "CloudWatch Logs retention period in days (docs/decisions/0007-aws-deployment.md defaults to 30 days in Standard class)."
+}
+
+variable "log_kms_key_arn" {
+  type        = string
+  default     = null
+  description = "Optional customer-managed KMS key ARN for the CloudWatch log groups this module manages (the log_group_names output), and nothing else. Uses kms_key_arn when null. This key and log_retention_days do not reach the two log groups AWS creates for the stack, the Aurora PostgreSQL log and ECS Container Insights: set theirs yourself. The key's policy must let the region's CloudWatch Logs service use the key (README.md, CloudWatch log group encryption and retention). If account automation sets a key or a retention on log groups, pass the same values here and in log_retention_days, or each apply undoes them."
 }
 
 variable "enable_xray" {
